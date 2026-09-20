@@ -63,26 +63,29 @@
 
             @if (hasAnyEffectiveConfig)
             {
-                <details class="py-4 border-bottom">
-                    <summary class="h5">Split</summary>
-                    <div class="form-group mt-3 mb-0">
-                        <label asp-for="DepixSplitAddress">Split address</label>
-                        <input asp-for="DepixSplitAddress" type="text" class="form-control" />
-                        <span asp-validation-for="DepixSplitAddress" class="text-danger"></span>
-                        <small class="form-text text-muted">
-                            DePix address that receives the split portion of regular Pix payments.
-                        </small>
-                    </div>
+                @if (!Model.GlobalSplitEnabled)
+                {
+                    <details class="py-4 border-bottom">
+                        <summary class="h5">Split</summary>
+                        <div class="form-group mt-3 mb-0">
+                            <label asp-for="DepixSplitAddress">Split address</label>
+                            <input asp-for="DepixSplitAddress" type="text" class="form-control" />
+                            <span asp-validation-for="DepixSplitAddress" class="text-danger"></span>
+                            <small class="form-text text-muted">
+                                DePix address that receives the split portion of regular Pix payments.
+                            </small>
+                        </div>
 
-                    <div class="form-group mt-3 mb-0">
-                        <label asp-for="SplitFee">Split fee (%)</label>
-                        <input asp-for="SplitFee" type="text" inputmode="decimal" class="form-control" />
-                        <span asp-validation-for="SplitFee" class="text-danger"></span>
-                        <small class="form-text text-muted">
-                            Percentage of each regular Pix payment sent to the split address. Both split fields are required together.
-                        </small>
-                    </div>
-                </details>
+                        <div class="form-group mt-3 mb-0">
+                            <label asp-for="SplitFee">Split fee (%)</label>
+                            <input asp-for="SplitFee" type="text" inputmode="decimal" class="form-control" />
+                            <span asp-validation-for="SplitFee" class="text-danger"></span>
+                            <small class="form-text text-muted">
+                                Percentage of each regular Pix payment sent to the split address. Both split fields are required together.
+                            </small>
+                        </div>
+                    </details>
+                }
 
                 <details class="py-4 border-bottom">
                     <summary class="h5">P2P mode</summary>

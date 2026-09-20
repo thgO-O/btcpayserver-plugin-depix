@@ -82,4 +82,9 @@ public class PixStoreViewModel
     /// Whether the effective configuration uses the server configuration
     /// </summary>
     public bool EffectiveUsesServerConfig { get; set; }
+
+    /// <summary>
+    /// Whether the server-wide split is currently enabled
+    /// </summary>
+    public bool GlobalSplitEnabled { get; set; }
 }

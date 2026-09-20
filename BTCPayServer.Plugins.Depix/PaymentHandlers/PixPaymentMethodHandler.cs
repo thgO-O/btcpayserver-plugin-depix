@@ -116,6 +116,33 @@ public class PixPaymentMethodHandler(
             throw new PaymentMethodUnavailableException(ex.Message);
         }
 
+        // Server-level split overrides any store-level split for regular Pix payments.
+        // P2P mode keeps its existing commission behavior.
+        var splitAddressOverride = depixSplitAddress;
+        var splitFeeOverride = p2PCommissionPercent;
+
+        if (!p2PMode)
+        {
+            var serverCfg = await depixService.GetServerConfigAsync();
+
+            if (serverCfg.GlobalSplitEnabled)
+            {
+                var globalSplitAddress = serverCfg.DepixSplitAddress?.Trim();
+                var globalSplitFeeRaw = serverCfg.SplitFee?.Trim();
+
+                if (string.IsNullOrWhiteSpace(globalSplitAddress) ||
+                    string.IsNullOrWhiteSpace(globalSplitFeeRaw) ||
+                    !DepixService.TryNormalizeSplitFee(globalSplitFeeRaw!, out var normalizedGlobalSplitFee))
+                {
+                    throw new PaymentMethodUnavailableException(
+                        "Global server split is enabled but its address or fee is invalid.");
+                }
+
+                splitAddressOverride = globalSplitAddress;
+                splitFeeOverride = normalizedGlobalSplitFee;
+            }
+        }
+
         var deposit = await depixService.RequestDepositAsync(
             client, 
             amountInCents, 
@@ -124,8 +151,8 @@ public class PixPaymentMethodHandler(
             effectiveConfig.UseWhitelist,
             endUserTaxNumber,
             CancellationToken.None,
-            depixSplitAddress,
-            p2PCommissionPercent);
+            splitAddressOverride,
+            splitFeeOverride);
 
         depixService.ApplyPromptDetails(context, deposit, address, amountInCents, p2PMode, depixSplitAddress, p2PCommissionPercent);
     }

@@ -103,7 +103,8 @@ public class PixController(
             TelegramRegisterCommand = telegramCommand,
             IsStoreCfgValid = isStoreCfgValid,
             IsServerCfgValid = isServerCfgValid,
-            EffectiveUsesServerConfig = effectiveUsesServer
+            EffectiveUsesServerConfig = effectiveUsesServer,
+            GlobalSplitEnabled = serverCfg.GlobalSplitEnabled
         };
         return View(model);
     }
@@ -137,33 +138,40 @@ public class PixController(
             cfg.EncryptedApiKey = protector.Protect(candidate);
         }
 
-        var splitAddress = viewModel.DepixSplitAddress?.Trim();
-        var splitFeeRaw = viewModel.SplitFee?.Trim();
+        var serverCfg = await depixService.GetServerConfigAsync();
+        var globalSplitEnabled = serverCfg.GlobalSplitEnabled;
+
         var p2PCommissionRaw = viewModel.P2PCommissionPercent?.Trim();
-        var hasSplitAddress = !string.IsNullOrWhiteSpace(splitAddress);
-        var hasSplitFee = !string.IsNullOrWhiteSpace(splitFeeRaw);
         var hasP2PCommission = !string.IsNullOrWhiteSpace(p2PCommissionRaw);
 
-        if (hasSplitAddress ^ hasSplitFee)
+        if (!globalSplitEnabled)
         {
-            TempData[WellKnownTempData.ErrorMessage] = "Split Fee and DePix Split Address must be provided together.";
-            return RedirectToAction(nameof(PixSettings), new { walletId });
-        }
-        else if (hasSplitFee)
-        {
-            if (!DepixService.TryNormalizeSplitFee(splitFeeRaw!, out var normalizedSplitFee))
+            var splitAddress = viewModel.DepixSplitAddress?.Trim();
+            var splitFeeRaw = viewModel.SplitFee?.Trim();
+            var hasSplitAddress = !string.IsNullOrWhiteSpace(splitAddress);
+            var hasSplitFee = !string.IsNullOrWhiteSpace(splitFeeRaw);
+
+            if (hasSplitAddress ^ hasSplitFee)
             {
-                TempData[WellKnownTempData.ErrorMessage] = "Split Fee must be greater than 0 and less than 100, with up to 2 decimal places.";
+                TempData[WellKnownTempData.ErrorMessage] = "Split Fee and DePix Split Address must be provided together.";
                 return RedirectToAction(nameof(PixSettings), new { walletId });
             }
+            else if (hasSplitFee)
+            {
+                if (!DepixService.TryNormalizeSplitFee(splitFeeRaw!, out var normalizedSplitFee))
+                {
+                    TempData[WellKnownTempData.ErrorMessage] = "Split Fee must be greater than 0 and less than 100, with up to 2 decimal places.";
+                    return RedirectToAction(nameof(PixSettings), new { walletId });
+                }
 
-            viewModel.SplitFee = normalizedSplitFee;
-            viewModel.DepixSplitAddress = splitAddress;
-        }
-        else
-        {
-            viewModel.SplitFee = null;
-            viewModel.DepixSplitAddress = null;
+                viewModel.SplitFee = normalizedSplitFee;
+                viewModel.DepixSplitAddress = splitAddress;
+            }
+            else
+            {
+                viewModel.SplitFee = null;
+                viewModel.DepixSplitAddress = null;
+            }
         }
 
         if (hasP2PCommission)
@@ -213,8 +221,13 @@ public class PixController(
         cfg.PassFeeToCustomer = viewModel.PassFeeToCustomer;
         cfg.P2PMode = viewModel.P2PMode;
         cfg.P2PCommissionPercent = viewModel.P2PCommissionPercent;
-        cfg.DepixSplitAddress = viewModel.DepixSplitAddress;
-        cfg.SplitFee = viewModel.SplitFee;
+
+        if (!globalSplitEnabled)
+        {
+            cfg.DepixSplitAddress = viewModel.DepixSplitAddress;
+            cfg.SplitFee = viewModel.SplitFee;
+        }
+
         store.SetPaymentMethodConfig(handlers[pmid], cfg);
         blob.SetExcluded(pmid, !willEnable);
         store.SetStoreBlob(blob);
