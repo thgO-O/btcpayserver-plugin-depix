@@ -56,6 +56,39 @@
 
                 <div class="card my-4">
                     <div class="card-header d-flex align-items-center justify-content-between">
+                        <span>Global Split</span>
+                    </div>
+                    <div class="card-body">
+                        <label class="d-flex align-items-center">
+                            <input asp-for="GlobalSplitEnabled" type="checkbox" class="btcpay-toggle me-2" />
+                            <span>Enable global split</span>
+                        </label>
+
+                        <small class="text-muted d-block mt-1">
+                            Enforces this split on all regular Pix payments processed by this BTCPay Server,
+                            including stores with their own DePix API configuration. P2P mode is excluded.
+                        </small>
+
+                        <div class="form-group mt-3">
+                            <label asp-for="DepixSplitAddress">DePix Split Address</label>
+                            <input asp-for="DepixSplitAddress" type="text" class="form-control" />
+                            <small class="form-text text-muted">
+                                DePix address that receives the server platform fee.
+                            </small>
+                        </div>
+
+                        <div class="form-group mt-3 mb-0">
+                            <label asp-for="SplitFee">Split Fee (%)</label>
+                            <input asp-for="SplitFee" type="text" inputmode="decimal" class="form-control" />
+                            <small class="form-text text-muted">
+                                Percentage of each regular Pix payment sent to the server split address.
+                            </small>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="card my-4">
+                    <div class="card-header d-flex align-items-center justify-content-between">
                         <span>Webhook</span>
                     </div>
                     <div class="card-body">

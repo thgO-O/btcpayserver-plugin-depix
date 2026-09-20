@@ -66,7 +66,10 @@ public class PixServerSettingsController(
             ApiKeyConfigured = apiKeyConfigured,
             IsServerCfgValid = isServerCfgValid,
             UseWhitelist = cfg.UseWhitelist,
-            PassFeeToCustomer = cfg.PassFeeToCustomer
+            PassFeeToCustomer = cfg.PassFeeToCustomer,
+            GlobalSplitEnabled = cfg.GlobalSplitEnabled,
+            DepixSplitAddress = cfg.DepixSplitAddress,
+            SplitFee = cfg.SplitFee
         };
 
         return View(model);
@@ -79,6 +82,30 @@ public class PixServerSettingsController(
         var cfg = await settingsRepository.GetSettingAsync<PixServerConfig>() ?? new PixServerConfig();
         cfg.UseWhitelist = viewModel.UseWhitelist;
         cfg.PassFeeToCustomer = viewModel.PassFeeToCustomer;
+        cfg.GlobalSplitEnabled = viewModel.GlobalSplitEnabled;
+
+        if (viewModel.GlobalSplitEnabled)
+        {
+            var splitAddress = viewModel.DepixSplitAddress?.Trim();
+            var splitFeeRaw = viewModel.SplitFee?.Trim();
+
+            if (string.IsNullOrWhiteSpace(splitAddress) || string.IsNullOrWhiteSpace(splitFeeRaw))
+            {
+                TempData[WellKnownTempData.ErrorMessage] =
+                    "Global split requires both a DePix Split Address and Split Fee.";
+                return RedirectToAction(nameof(PixServerSettings));
+            }
+
+            if (!DepixService.TryNormalizeSplitFee(splitFeeRaw!, out var normalizedSplitFee))
+            {
+                TempData[WellKnownTempData.ErrorMessage] =
+                    "Global Split Fee must be greater than 0 and less than 100, with up to 2 decimal places.";
+                return RedirectToAction(nameof(PixServerSettings));
+            }
+
+            cfg.DepixSplitAddress = splitAddress;
+            cfg.SplitFee = normalizedSplitFee;
+        }
 
         var newApiKey = !string.IsNullOrWhiteSpace(viewModel.ApiKey) && !viewModel.ApiKey.Contains('•');
         if (newApiKey)
