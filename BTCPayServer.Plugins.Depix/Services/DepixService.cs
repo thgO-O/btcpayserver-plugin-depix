@@ -2,10 +2,10 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
-using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
@@ -77,10 +77,15 @@ public class DepixService(
     /// </summary>
     public record EffectivePixConfig(
         DepixConfigSource Source,
-        string? EncryptedApiKey,
+        string? ClientId,
+        string? EncryptedClientSecret,
         string? WebhookSecretHashHex,
         bool UseWhitelist,
-        bool PassFeeToCustomer);
+        bool PassFeeToCustomer,
+        bool RequiresCredentialMigration = false)
+    {
+        public bool CredentialsConfigured => IsConfigValid(ClientId, EncryptedClientSecret, WebhookSecretHashHex);
+    }
     
     /// <summary>
     /// Checks if DePix is enabled for a store
@@ -123,7 +128,7 @@ public class DepixService(
     {
         var store = await storeRepository.FindStore(storeId);
         if (store is null)
-            return new PixConfigStatus(DePixActive: false, PixEnabled: false, ApiKeyConfigured: false);
+            return new PixConfigStatus(DePixActive: false, PixEnabled: false, CredentialsConfigured: false);
 
         using var scope = scopeFactory.CreateScope();
         var handlers = scope.ServiceProvider.GetRequiredService<PaymentMethodHandlerDictionary>();
@@ -133,10 +138,8 @@ public class DepixService(
         var pixCfg = store.GetPaymentMethodConfig<PixPaymentMethodConfig>(DePixPlugin.PixPmid, handlers);
         var effectiveConfig = await GetEffectiveConfigAsync(pixCfg);
 
-        var pixEnabled       = pixCfg?.IsEnabled == true;
-        var apiKeyConfigured = effectiveConfig.Source != DepixConfigSource.None;
-
-        return new PixConfigStatus(dePixActive, pixEnabled, apiKeyConfigured);
+        return new PixConfigStatus(dePixActive, pixCfg?.IsEnabled == true, effectiveConfig.CredentialsConfigured,
+            effectiveConfig.RequiresCredentialMigration);
     }
     
     /// <summary>
@@ -199,72 +202,6 @@ public class DepixService(
     }
     
     /// <summary>
-    /// Creates a DePix API client
-    /// </summary>
-    /// <param name="apiKey">The API key</param>
-    /// <returns>The HttpClient</returns>
-    public HttpClient CreateDepixClient(string apiKey)
-    {
-        var httpClientFactory = serviceProvider.GetRequiredService<IHttpClientFactory>();
-        var client = httpClientFactory.CreateClient();
-        client.BaseAddress = new Uri("https://depix.eulen.app/api/");
-        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
-        return client;
-    }
-    
-    /// <summary>
-    /// Validates a DePix API key
-    /// </summary>
-    /// <param name="apiKey">The API key to validate</param>
-    /// <param name="ct">Cancellation token</param>
-    /// <returns>The validation response</returns>
-    public async Task<ApiKeyValidationResponse> ValidateApiKeyAsync(string apiKey, CancellationToken ct = default)
-    {
-        try
-        {
-            var client = CreateDepixClient(apiKey);
-            using var req  = new HttpRequestMessage(HttpMethod.Get, "ping");
-            using var resp = await client.SendAsync(req, ct);
-
-            if (resp.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
-                return new ApiKeyValidationResponse(false, "Invalid API key (401/403).");
-
-            // At the moment, despite docs, Depix API only return 200 or 500 so we can't know if it's a server error or apiKey error.
-            // So, if doesn't return 200 we handle as ApiKey error for now. 
-            if (!resp.IsSuccessStatusCode)
-            {
-                var code = (int)resp.StatusCode;
-                var msg  = $"Invalid API key ({code}).";
-                return new ApiKeyValidationResponse(false, msg);
-            }
-
-            await using var s = await resp.Content.ReadAsStreamAsync(ct);
-            using var doc = await JsonDocument.ParseAsync(s, cancellationToken: ct);
-
-            if (doc.RootElement.TryGetProperty("response", out var response) &&
-                response.TryGetProperty("msg", out var msgProp) &&
-                string.Equals(msgProp.GetString(), "Pong!", StringComparison.OrdinalIgnoreCase))
-            {
-                return new ApiKeyValidationResponse(true, "OK");
-            }
-
-            return new ApiKeyValidationResponse(false, "API responded but did not confirm token (no Pong!).");
-        }
-        catch (TaskCanceledException)
-        {
-            return new ApiKeyValidationResponse(false, "Timed out reaching DePix API. Try again.");
-        }
-        catch (HttpRequestException)
-        {
-            return new ApiKeyValidationResponse(false, "Network error contacting DePix API.");
-        }
-        catch
-        {
-            return new ApiKeyValidationResponse(false, "API key validation failed due to an unexpected error.");
-        }
-    }
-    
-    /// <summary>
     /// Requests a new Pix deposit from the DePix API
     /// </summary>
     /// <param name="client">Authenticated HttpClient</param>
@@ -319,35 +256,60 @@ public class DepixService(
             }
         }
 
-        var content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
-        var resp = await client.PostAsync("deposit", content, ct);
-        var body = await resp.Content.ReadAsStringAsync(ct);
-        if (!resp.IsSuccessStatusCode)
+        using var request = new HttpRequestMessage(HttpMethod.Post, "deposit")
         {
-            var response = string.IsNullOrWhiteSpace(body)
-                ? resp.ReasonPhrase
-                : body.Length > 500
-                    ? body[..500]
-                    : body;
-            throw new PaymentMethodUnavailableException(
-                $"Failed to generate Pix QR Code ({(int)resp.StatusCode} {response})");
+            Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json")
+        };
+        // With ResponseHeadersRead, HttpClient.Timeout no longer covers the body.
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(client.Timeout);
+        HttpResponseMessage? response = null;
+        try
+        {
+            response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
+            if (EulenDepositException.FromHeaders(response) is { } headerError)
+                throw headerError;
+
+            await response.Content.LoadIntoBufferAsync(client.MaxResponseContentBufferSize, deadline.Token);
+            var body = await response.Content.ReadAsByteArrayAsync(deadline.Token);
+            if (!response.IsSuccessStatusCode)
+                throw EulenDepositException.FromErrorBody(response, body);
+
+            try
+            {
+                using var document = JsonDocument.Parse(body);
+                if (document.RootElement.ValueKind == JsonValueKind.Object &&
+                    document.RootElement.TryGetProperty("response", out var deposit))
+                {
+                    var qrId = EulenDepositException.ReadString(deposit, "id");
+                    var copyPaste = EulenDepositException.ReadString(deposit, "qrCopyPaste");
+                    var image = EulenDepositException.ReadString(deposit, "qrImageUrl");
+                    if (!string.IsNullOrWhiteSpace(qrId) && !string.IsNullOrWhiteSpace(copyPaste))
+                    {
+                        var httpsImage = Uri.TryCreate(image, UriKind.Absolute, out var uri) &&
+                                         uri.Scheme == Uri.UriSchemeHttps ? uri.AbsoluteUri : null;
+                        return new DepixDepositResponse(qrId, httpsImage, copyPaste);
+                    }
+                }
+            }
+            catch (JsonException)
+            {
+                // A successful HTTP status does not establish the outcome if the body is unusable.
+            }
+
+            throw EulenDepositException.Uncertain(response);
         }
-
-        using var doc = JsonDocument.Parse(body);
-        var root = doc.RootElement.GetProperty("response");
-
-        var qrId       = root.GetProperty("id").GetString();
-        var qrImageUrl = root.GetProperty("qrImageUrl").GetString();
-        var copyPaste  = root.GetProperty("qrCopyPaste").GetString();
-
-        if (string.IsNullOrEmpty(qrId))
-            throw new PaymentMethodUnavailableException("DePix response did not include id");
-        if (string.IsNullOrEmpty(qrImageUrl))
-            throw new PaymentMethodUnavailableException("DePix response did not include qrImageUrl");
-        if (string.IsNullOrEmpty(copyPaste))
-            throw new PaymentMethodUnavailableException("DePix response did not include qrCopyPaste");
-
-        return new DepixDepositResponse(qrId, qrImageUrl!, copyPaste!);
+        catch (Exception ex) when (ex is HttpRequestException or IOException or OperationCanceledException)
+        {
+            ct.ThrowIfCancellationRequested();
+            throw response is { IsSuccessStatusCode: false }
+                ? EulenDepositException.FromErrorBody(response)
+                : EulenDepositException.Uncertain(response);
+        }
+        finally
+        {
+            response?.Dispose();
+        }
     }
 
     private static string NormalizeEndUserTaxNumber(string endUserTaxNumber)
@@ -381,7 +343,7 @@ public class DepixService(
         string? depixSplitAddress = null,
         string? p2PCommissionPercent = null)
     {
-        context.Prompt.Destination = depositResponse.QrImageUrl;
+        context.Prompt.Destination = depositResponse.QrImageUrl ?? depositResponse.QrCopyPaste;
 
         var details = context.Prompt.Details is null
             ? new DePixPaymentMethodDetails()
@@ -996,14 +958,12 @@ public class DepixService(
         return await settingsRepository.GetSettingAsync<PixServerConfig>() ?? new PixServerConfig();
     }
     
-    /// <summary>
-    /// Validates the configuration
-    /// </summary>
-    /// <param name="encryptedApiKey">The encrypted API key</param>
-    /// <param name="webhookSecretHashHex">The webhook secret hash</param>
-    /// <returns>True if valid, false otherwise</returns>
-    public static bool IsConfigValid(string? encryptedApiKey, string? webhookSecretHashHex)
-        => !string.IsNullOrEmpty(encryptedApiKey) && !string.IsNullOrEmpty(webhookSecretHashHex);
+    public static bool IsConfigValid(string? clientId, string? encryptedClientSecret, string? webhookSecretHashHex)
+        => !string.IsNullOrWhiteSpace(clientId) && !string.IsNullOrWhiteSpace(encryptedClientSecret) &&
+           !string.IsNullOrWhiteSpace(webhookSecretHashHex);
+
+    private static bool HasLegacyConfig(string? encryptedApiKey, string? webhookSecretHashHex)
+        => !string.IsNullOrWhiteSpace(encryptedApiKey) && !string.IsNullOrWhiteSpace(webhookSecretHashHex);
 
     /// <summary>
     /// Normalizes a split percentage to the DePix API format.
@@ -1045,29 +1005,40 @@ public class DepixService(
     /// <returns>The effective configuration</returns>
     public async Task<EffectivePixConfig> GetEffectiveConfigAsync(PixPaymentMethodConfig? storeCfg)
     {
-        if (storeCfg is not null && IsConfigValid(storeCfg.EncryptedApiKey, storeCfg.WebhookSecretHashHex))
+        if (storeCfg is not null)
         {
-            return new EffectivePixConfig(
+            var store = new EffectivePixConfig(
                 DepixConfigSource.Store,
-                storeCfg.EncryptedApiKey,
+                storeCfg.ClientId,
+                storeCfg.EncryptedClientSecret,
                 storeCfg.WebhookSecretHashHex,
                 storeCfg.UseWhitelist,
                 storeCfg.PassFeeToCustomer);
+            if (store.CredentialsConfigured)
+                return store;
+
+            // A store that used its own Eulen account must not switch partners during migration.
+            if (HasLegacyConfig(storeCfg.EncryptedApiKey, storeCfg.WebhookSecretHashHex))
+                return store with { RequiresCredentialMigration = true };
         }
 
         var serverCfg = await GetServerConfigAsync();
-        if (IsConfigValid(serverCfg.EncryptedApiKey, serverCfg.WebhookSecretHashHex))
-        {
-            return new EffectivePixConfig(
-                DepixConfigSource.Server,
-                serverCfg.EncryptedApiKey,
-                serverCfg.WebhookSecretHashHex,
-                serverCfg.UseWhitelist,
-                serverCfg.PassFeeToCustomer);
-        }
+        var server = new EffectivePixConfig(
+            DepixConfigSource.Server,
+            serverCfg.ClientId,
+            serverCfg.EncryptedClientSecret,
+            serverCfg.WebhookSecretHashHex,
+            serverCfg.UseWhitelist,
+            serverCfg.PassFeeToCustomer);
+        if (server.CredentialsConfigured)
+            return server;
+
+        if (HasLegacyConfig(serverCfg.EncryptedApiKey, serverCfg.WebhookSecretHashHex))
+            return server with { RequiresCredentialMigration = true };
 
         return new EffectivePixConfig(
             DepixConfigSource.None,
+            null,
             null,
             null,
             false,

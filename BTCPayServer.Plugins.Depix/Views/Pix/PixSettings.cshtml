@@ -18,7 +18,8 @@
         activeId: walletId?.ToString() ?? "PixSettings"
     );
 
-    var hasAnyEffectiveConfig = Model.IsStoreCfgValid || Model.EffectiveUsesServerConfig;
+    var showPaymentSettings = Model.IsStoreCfgValid || Model.EffectiveUsesServerConfig || Model.IsEnabled ||
+                              Model.StoreRequiresCredentialMigration || Model.ServerRequiresCredentialMigration;
     var webhookOpen = !string.IsNullOrEmpty(Model.OneShotSecretToDisplay);
 }
 
@@ -39,20 +40,38 @@
                     Server-level DePix configuration is available for this store.
                 </div>
             }
+            @if (Model.StoreRequiresCredentialMigration)
+            {
+                <div class="alert alert-warning mt-4 mb-0" role="alert">
+                    Eulen retired the legacy API token. Enter Eulen client credentials to restore Pix checkout for this store.
+                </div>
+            }
+            @if (Model.ServerRequiresCredentialMigration)
+            {
+                <div class="alert alert-warning mt-4 mb-0" role="alert">
+                    The server uses a legacy Eulen token. Ask the server administrator to migrate the server connection, or enter dedicated credentials for this store.
+                </div>
+            }
 
             <section class="py-4 border-bottom">
                 <h3 class="h5 mb-3">Connection</h3>
                 <div class="form-group mb-0">
-                    <label asp-for="ApiKey">DePix API Key</label>
-                    <input asp-for="ApiKey" type="text" class="form-control" />
-                    <span asp-validation-for="ApiKey" class="text-danger"></span>
+                    <label asp-for="ClientId">Eulen client ID</label>
+                    <input asp-for="ClientId" type="text" class="form-control" autocomplete="off" />
                     <small class="form-text text-muted">
-                        Leave blank to use server configuration when available. Request a key at
-                        <a href="https://www.depix.info/#partners" target="_blank" rel="noopener noreferrer">depix.info/#partners</a>.
+                        To connect a store account, create credentials in the Eulen Telegram bot with <code>/addclientcredentials &lt;label&gt; deposit</code>.
                     </small>
                 </div>
+                <div class="form-group mt-3 mb-0">
+                    <label asp-for="ClientSecret">Eulen client secret</label>
+                    <input asp-for="ClientSecret" type="password" class="form-control" autocomplete="new-password" />
+                    @if (!string.IsNullOrEmpty(Model.ClientId))
+                    {
+                        <small class="form-text text-muted">Leave blank to keep the stored secret for this client ID.</small>
+                    }
+                </div>
 
-                @if (hasAnyEffectiveConfig)
+                @if (showPaymentSettings)
                 {
                     <label class="d-flex align-items-center mt-3 mb-0">
                         <input asp-for="IsEnabled" type="checkbox" class="btcpay-toggle me-2" />
@@ -61,7 +80,7 @@
                 }
             </section>
 
-            @if (hasAnyEffectiveConfig)
+            @if (showPaymentSettings)
             {
                 <details class="py-4 border-bottom">
                     <summary class="h5">Split</summary>
@@ -104,7 +123,7 @@
                     </div>
                 </details>
 
-                @if (Model.IsStoreCfgValid)
+                @if (Model.IsStoreCfgValid || Model.StoreRequiresCredentialMigration)
                 {
                     <details class="py-4 border-bottom">
                         <summary class="h5">Payment options</summary>
@@ -187,7 +206,7 @@
             else
             {
                 <div class="alert alert-warning my-4">
-                    DePix is not configured. Configure a store API key and Save to generate a webhook secret,
+                    DePix is not configured. Enter Eulen client credentials and save to generate a webhook secret,
                     or ask the server administrator to configure DePix at the server level.
                 </div>
             }

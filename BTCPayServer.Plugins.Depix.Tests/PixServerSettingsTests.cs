@@ -18,7 +18,7 @@ public class PixServerSettingsTests : PlaywrightBaseTest
 
     [Fact(Timeout = TestUtils.TestTimeout)]
     [Trait("Category", "PlaywrightUITest")]
-    public async Task CannotSaveServerSettingsWithoutApiKey()
+    public async Task CannotSaveServerSettingsWithoutClientCredentials()
     {
         await InitializeAdminAsync();
         await GoToPixServerSettingsAsync();
@@ -26,7 +26,7 @@ public class PixServerSettingsTests : PlaywrightBaseTest
         await Page.GetByRole(AriaRole.Heading, new() { Name = "Pix Server Settings" }).WaitForAsync();
         await Page.GetByRole(AriaRole.Button, new() { Name = "Save" }).ClickAsync();
 
-        await Tester.FindAlertMessage(StatusMessageModel.StatusSeverity.Error, "Set the DePix API key first.");
+        await Tester.FindAlertMessage(StatusMessageModel.StatusSeverity.Error, "Enter the Eulen client ID and client secret first.");
         Assert.Contains("/server/depix/settings", Page.Url);
     }
 
@@ -40,6 +40,8 @@ public class PixServerSettingsTests : PlaywrightBaseTest
 
         Assert.True(await Page.Locator("#UseWhitelist").IsCheckedAsync());
         Assert.True(await Page.Locator("#PassFeeToCustomer").IsCheckedAsync());
+        Assert.Equal("fixture-server-client-id", await Page.Locator("#ClientId").InputValueAsync());
+        Assert.Empty(await Page.Locator("#ClientSecret").InputValueAsync());
 
         await Page.Locator("#RegenerateWebhookSecret").SetCheckedAsync(true);
         await Page.GetByRole(AriaRole.Button, new() { Name = "Save" }).ClickAsync();

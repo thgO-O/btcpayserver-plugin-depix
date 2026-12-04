@@ -45,15 +45,26 @@ Use this when you run a BTCPay Server instance and want a default DePix configur
 ### Precedence
 
 * If the store has a complete store configuration, store configuration is used.
+* If a store with a legacy token and webhook is waiting for migration, enter credentials for that store to restore checkout on its existing Eulen account.
 * Otherwise, if the server has a complete server configuration, server configuration is used.
 * If neither exists, Pix cannot be enabled.
 
 When a store uses server configuration, the store does not manage webhook secrets. Webhook registration is handled by the server admin.
 
+## Create Eulen Client Credentials
+
+In the bot section of your private Eulen Telegram channel, run `/addclientcredentials <label> deposit`. Save both values. The bot shows the client secret once. See [Eulen authentication](https://docs.eulen.app/-authentication-781855m0).
+
+## Migrating an Existing Connection
+
+Eulen has retired legacy API tokens. Create new client credentials for the same partner account and save the client ID and secret at the scope you already use. If your stores inherit the server connection, update **Server Settings -> Pix** once.
+
+Leave the webhook regeneration checkbox unchecked to keep your existing secret. The Eulen webhook registration stays valid when the partner account and webhook URL stay the same. When editing settings for the same client ID, leave the client secret input empty to keep the stored value.
+
 ## Store Setup
 
 1. Go to **Wallets -> Pix -> Settings**.
-2. Paste your **DePix API key** and click **Save**.
+2. Enter the **Eulen client ID** and **Eulen client secret** for your store and click **Save**.
 3. Optionally configure store behavior:
    * **Pass fee to customer**
    * **Whitelist mode**
@@ -61,8 +72,6 @@ When a store uses server configuration, the store does not manage webhook secret
    * **DePix Split Address**: wallet that receives the split portion.
    * **Split Fee**: percentage of the Pix amount sent to the split address.
    * Both fields are required together; leave both empty to disable split.
-
-![Pix Settings](img/pix-settings.png)
 
 ## Split Payment Use Cases
 
@@ -75,16 +84,14 @@ When a store uses server configuration, the store does not manage webhook secret
 ## Server-Wide Setup
 
 1. Go to **Server Settings -> Pix**.
-2. Paste the **server DePix API key** and click **Save**.
+2. Enter the **Eulen client ID** and **Eulen client secret** for the server and click **Save**.
 3. Configure defaults for stores that rely on server configuration:
    * **Pass fee to customer**
    * **Whitelist mode**
 
-![Pix Server Settings](img/pix-server-settings.png)
-
 ## Webhook Registration
 
-After you click **Save** in store settings or server settings, the page shows:
+When you save a new connection or regenerate the webhook secret in store settings or server settings, the page shows:
 
 * **Webhook URL**
 * **One-time secret**

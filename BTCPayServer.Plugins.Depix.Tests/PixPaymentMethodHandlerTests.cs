@@ -1,10 +1,12 @@
 using System.Net;
+using System.Net.Http.Headers;
 using System.Reflection;
 using BTCPayServer.Client.Models;
 using BTCPayServer.Data;
 using BTCPayServer.Logging;
 using BTCPayServer.Payments;
 using BTCPayServer.Plugins.Depix.Data.Models;
+using BTCPayServer.Plugins.Depix.Errors;
 using BTCPayServer.Plugins.Depix.PaymentHandlers;
 using BTCPayServer.Plugins.Depix.Services;
 using BTCPayServer.Rating;
@@ -42,8 +44,10 @@ public class PixPaymentMethodHandlerTests
         Assert.False(DepixService.TryNormalizeSplitFee(raw, out _));
     }
 
-    [Fact]
-    public void ApplyPromptDetailsPersistsQrAmountValueInCents()
+    [Theory]
+    [InlineData("https://example.invalid/qr.png")]
+    [InlineData(null)]
+    public void ApplyPromptDetailsPersistsQrAndAmountWithOrWithoutImage(string? qrImageUrl)
     {
         var handler = new TestPixHandler();
         var invoice = new InvoiceEntity
@@ -64,12 +68,15 @@ public class PixPaymentMethodHandlerTests
 
         service.ApplyPromptDetails(
             context,
-            new DepixDepositResponse("qr-prompt-details", "https://example.invalid/qr.png", "copy-paste"),
+            new DepixDepositResponse("qr-prompt-details", qrImageUrl, "copy-paste"),
             "depix-address",
             1234);
 
         var details = Assert.IsType<DePixPaymentMethodDetails>(handler.ParsePaymentPromptDetails(context.Prompt.Details));
         Assert.Equal("qr-prompt-details", details.QrId);
+        Assert.Equal("copy-paste", details.CopyPaste);
+        Assert.Equal(qrImageUrl, details.QrImageUrl);
+        Assert.Equal(qrImageUrl ?? "copy-paste", context.Prompt.Destination);
         Assert.Equal(1234, details.ValueInCents);
     }
 
@@ -300,27 +307,166 @@ public class PixPaymentMethodHandlerTests
         Assert.False(payload.ContainsKey("whitelist"));
     }
 
-    [Fact]
-    public async Task RequestDepositIncludesDepixApiErrorBody()
+    [Theory]
+    [InlineData(""" ,"qrImageUrl":"" """)]
+    [InlineData(""" ,"qrImageUrl":null """)]
+    [InlineData("")]
+    public async Task RequestDepositAcceptsValidQrWithoutHostedImage(string imageField)
     {
         var capture = new CaptureDepositRequestHandler(
-            HttpStatusCode.BadRequest,
-            """{"error":"invalid depixSplitAddress"}""");
-        using var client = new HttpClient(capture) { BaseAddress = new Uri("https://example.invalid/api/") };
-        var service = new DepixService(null!, null!, null!, null!, null!, null!, null!, null!, null!);
+            HttpStatusCode.OK,
+            $$"""{"response":{"id":"qr-id","qrCopyPaste":"copy-paste"{{imageField}}},"async":false}""");
 
-        var ex = await Assert.ThrowsAsync<PaymentMethodUnavailableException>(() =>
-            service.RequestDepositAsync(
-                client,
-                10000,
-                "buyer-depix-address",
-                new PixPaymentMethodConfig(),
-                useWhitelist: false,
-                TestEndUserTaxNumber,
-                CancellationToken.None));
+        var deposit = await RequestTestDepositAsync(capture);
 
-        Assert.Contains("400", ex.Message);
-        Assert.Contains("invalid depixSplitAddress", ex.Message);
+        Assert.Equal("qr-id", deposit.QrId);
+        Assert.Equal("copy-paste", deposit.QrCopyPaste);
+        Assert.Null(deposit.QrImageUrl);
+    }
+
+    [Theory]
+    [InlineData("""{"response":{"qrCopyPaste":"copy-paste"}}""")]
+    [InlineData("""{"response":{"id":"qr-id"}}""")]
+    [InlineData("""{"response":null}""")]
+    [InlineData("<html>edge response</html>")]
+    public async Task RequestDepositTreatsUnusableSuccessAsAnUnknownOutcome(string body)
+    {
+        var capture = new CaptureDepositRequestHandler(HttpStatusCode.OK, body);
+
+        var error = await Assert.ThrowsAsync<EulenDepositException>(() => RequestTestDepositAsync(capture));
+
+        Assert.Equal(HttpStatusCode.OK, error.StatusCode);
+        Assert.Contains("deposit may already exist", error.Message);
+        Assert.Equal(1, capture.RequestCount);
+    }
+
+    [Fact]
+    public async Task RequestDepositPreservesSafeDiagnosticsButOmitsProviderText()
+    {
+        const string requestId = "7896e56c-9c92-4e8c-b4da-2c9b21209d45";
+        const string nonce = "130c8491-ca33-482b-a15d-15d8dc391d03";
+        var capture = new CaptureDepositRequestHandler(
+            (HttpStatusCode)422,
+            $$"""
+            {"response":{"denialCode":"COMPLIANCE_BLOCKED","errorMessage":"Payer {{TestEndUserTaxNumber}} rejected. Support reference number: a1b2c3d4"},"async":false}
+            """,
+            headers =>
+            {
+                headers.Add("X-Request-ID", requestId);
+                headers.Add("X-Nonce", nonce);
+            });
+
+        var error = await Assert.ThrowsAsync<EulenDepositException>(() => RequestTestDepositAsync(capture));
+
+        Assert.Equal((HttpStatusCode)422, error.StatusCode);
+        Assert.Contains("COMPLIANCE_BLOCKED", error.Message);
+        Assert.Contains("a1b2c3d4", error.Message);
+        Assert.Contains(requestId, error.Message);
+        Assert.Contains(nonce, error.Message);
+        Assert.DoesNotContain(TestEndUserTaxNumber, error.Message);
+        Assert.DoesNotContain("rejected", error.Message);
+        Assert.Null(error.RetryAfter);
+        Assert.Equal(1, capture.RequestCount);
+    }
+
+    [Fact]
+    public async Task RequestDepositReportsKnownLimitFromDefinitiveBusinessRefusal()
+    {
+        var capture = new CaptureDepositRequestHandler(
+            (HttpStatusCode)520,
+            """{"response":{"messageCode":"END_USER_DEPOSIT_PER_TX_LIMIT_REACHED","perTransactionLimitInCents":600000}}""");
+
+        var error = await Assert.ThrowsAsync<EulenDepositException>(() => RequestTestDepositAsync(capture));
+
+        Assert.Contains("END_USER_DEPOSIT_PER_TX_LIMIT_REACHED", error.Message);
+        Assert.Contains("600000 BRL cents", error.Message);
+        Assert.DoesNotContain("may already exist", error.Message);
+        Assert.Equal(1, capture.RequestCount);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.Unauthorized, "access token")]
+    [InlineData(HttpStatusCode.Forbidden, "deposit scope")]
+    [InlineData(HttpStatusCode.TooManyRequests, "request limit")]
+    [InlineData(HttpStatusCode.BadGateway, "deposit may already exist")]
+    public async Task RequestDepositClassifiesFlatAndNonJsonFailuresWithoutExposingBody(
+        HttpStatusCode status, string expectedMessage)
+    {
+        var body = status == HttpStatusCode.BadGateway
+            ? $"<html>{TestEndUserTaxNumber}</html>"
+            : $$"""{"errorMessage":"{{TestEndUserTaxNumber}}"}""";
+        var capture = new CaptureDepositRequestHandler(status, body,
+            headers => headers.Add("X-Request-ID", TestEndUserTaxNumber),
+            charset: status == HttpStatusCode.BadGateway ? "invalid-charset" : null);
+
+        var error = await Assert.ThrowsAsync<EulenDepositException>(() => RequestTestDepositAsync(capture));
+
+        Assert.Equal(status, error.StatusCode);
+        Assert.Contains(expectedMessage, error.Message);
+        Assert.DoesNotContain(TestEndUserTaxNumber, error.Message);
+        Assert.Equal(1, capture.RequestCount);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.TooManyRequests, 12, 12, "Try again in 12 seconds")]
+    [InlineData(HttpStatusCode.TooManyRequests, null, 60, "Try again in 60 seconds")]
+    [InlineData(HttpStatusCode.ServiceUnavailable, 300, 300, "temporarily not accepting")]
+    [InlineData(HttpStatusCode.ServiceUnavailable, null, null, "deposit may already exist")]
+    public async Task RequestDepositDistinguishesRetryAfterFromAnUnconfirmedDepositWithUnreadableBody(
+        HttpStatusCode status, int? delaySeconds, int? expectedDelaySeconds, string expectedMessage)
+    {
+        const string requestId = "7896e56c-9c92-4e8c-b4da-2c9b21209d45";
+        var capture = new CaptureDepositRequestHandler(
+            status,
+            configureHeaders: headers =>
+            {
+                headers.Add("X-Request-ID", requestId);
+                if (delaySeconds is { } seconds)
+                    headers.RetryAfter = new RetryConditionHeaderValue(TimeSpan.FromSeconds(seconds));
+            },
+            responseContent: new TestResponseContent(_ => throw new IOException("Response body ended unexpectedly.")));
+
+        var error = await Assert.ThrowsAsync<EulenDepositException>(() => RequestTestDepositAsync(capture));
+
+        Assert.Equal(status, error.StatusCode);
+        Assert.Equal(expectedDelaySeconds is { } delay ? TimeSpan.FromSeconds(delay) : (TimeSpan?)null, error.RetryAfter);
+        Assert.Contains(expectedMessage, error.Message);
+        Assert.Contains(requestId, error.Message);
+        Assert.Equal(1, capture.RequestCount);
+    }
+
+    [Fact]
+    public async Task RequestDepositBoundsStalledBodyReadsByClientTimeout()
+    {
+        var capture = new CaptureDepositRequestHandler(responseContent: new TestResponseContent(ct =>
+            Task.Delay(Timeout.InfiniteTimeSpan, ct)));
+
+        var error = await Assert.ThrowsAsync<EulenDepositException>(() =>
+            RequestTestDepositAsync(capture, TimeSpan.FromSeconds(1)).WaitAsync(TimeSpan.FromSeconds(10)));
+
+        Assert.Equal(HttpStatusCode.OK, error.StatusCode);
+        Assert.Contains("deposit may already exist", error.Message);
+        Assert.Equal(1, capture.RequestCount);
+    }
+
+    [Fact]
+    public async Task RequestDepositPreservesCallerCancellationDuringBodyRead()
+    {
+        using var cancellation = new CancellationTokenSource();
+        var bodyReadStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var capture = new CaptureDepositRequestHandler(responseContent: new TestResponseContent(ct =>
+        {
+            bodyReadStarted.SetResult();
+            return Task.Delay(Timeout.InfiniteTimeSpan, ct);
+        }));
+
+        var pending = RequestTestDepositAsync(capture, ct: cancellation.Token);
+        await bodyReadStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        cancellation.Cancel();
+
+        var error = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.Equal(cancellation.Token, error.CancellationToken);
+        Assert.Equal(1, capture.RequestCount);
     }
 
     [Fact]
@@ -517,6 +663,38 @@ public class PixPaymentMethodHandlerTests
         }
     }
 
+    private static async Task<DepixDepositResponse> RequestTestDepositAsync(
+        HttpMessageHandler handler, TimeSpan? timeout = null, CancellationToken ct = default)
+    {
+        using var client = new HttpClient(handler) { BaseAddress = new Uri("https://example.invalid/api/") };
+        if (timeout is { } duration)
+            client.Timeout = duration;
+        var service = new DepixService(null!, null!, null!, null!, null!, null!, null!, null!, null!);
+        return await service.RequestDepositAsync(
+            client,
+            10000,
+            "buyer-depix-address",
+            new PixPaymentMethodConfig(),
+            useWhitelist: false,
+            TestEndUserTaxNumber,
+            ct);
+    }
+
+    private sealed class TestResponseContent(Func<CancellationToken, Task> writeBody) : HttpContent
+    {
+        protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context) =>
+            writeBody(CancellationToken.None);
+
+        protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context, CancellationToken cancellationToken) =>
+            writeBody(cancellationToken);
+
+        protected override bool TryComputeLength(out long length)
+        {
+            length = 0;
+            return false;
+        }
+    }
+
     private sealed class CaptureDepositRequestHandler(
         HttpStatusCode statusCode = HttpStatusCode.OK,
         string responseBody = """
@@ -527,17 +705,26 @@ public class PixPaymentMethodHandlerTests
                                   "qrCopyPaste": "copy-paste"
                                 }
                               }
-                              """) : HttpMessageHandler
+                              """,
+        Action<HttpResponseHeaders>? configureHeaders = null,
+        string? charset = null,
+        HttpContent? responseContent = null) : HttpMessageHandler
     {
         public string? Body { get; private set; }
+        public int RequestCount { get; private set; }
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
+            RequestCount++;
             Body = request.Content is null ? null : await request.Content.ReadAsStringAsync(cancellationToken);
-            return new HttpResponseMessage(statusCode)
+            var response = new HttpResponseMessage(statusCode)
             {
-                Content = new StringContent(responseBody)
+                Content = responseContent ?? new StringContent(responseBody)
             };
+            if (charset is not null)
+                response.Content.Headers.ContentType!.CharSet = charset;
+            configureHeaders?.Invoke(response.Headers);
+            return response;
         }
     }
 }

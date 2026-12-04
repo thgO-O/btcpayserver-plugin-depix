@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using System.Net;
 using System.Threading;
 using System.Threading.Tasks;
 using BTCPayServer.Data;
@@ -23,7 +24,8 @@ public class PixPaymentMethodHandler(
     BTCPayNetworkProvider networkProvider,
     DepixService depixService,
     IHttpContextAccessor httpContextAccessor,
-    ISecretProtector secretProtector)
+    ISecretProtector secretProtector,
+    EulenClient eulenClient)
     : IPaymentMethodHandler, IHasNetwork
 {
     private const string P2PDepixAddressMetadataKey = "depixAddress";
@@ -52,8 +54,7 @@ public class PixPaymentMethodHandler(
         var pixCfg = cfgToken is null ? null : ParsePaymentMethodConfig(cfgToken) as PixPaymentMethodConfig;
         var effectiveConfig = await depixService.GetEffectiveConfigAsync(pixCfg);
         
-        context.Prompt.PaymentMethodFee = effectiveConfig.Source != DepixService.DepixConfigSource.None &&
-                                          effectiveConfig.PassFeeToCustomer
+        context.Prompt.PaymentMethodFee = effectiveConfig.CredentialsConfigured && effectiveConfig.PassFeeToCustomer
             ? 1.00m
             : 0.00m;
     }
@@ -70,16 +71,17 @@ public class PixPaymentMethodHandler(
             throw new PaymentMethodUnavailableException("DePix payment method not configured");
 
         var effectiveConfig = await depixService.GetEffectiveConfigAsync(pixCfg);
-        if (effectiveConfig.Source == DepixService.DepixConfigSource.None)
-            throw new PaymentMethodUnavailableException("DePix API key/webhook secret not configured (store or server)");
-        
-        var apiKey = secretProtector.Unprotect(effectiveConfig.EncryptedApiKey);
-        if (string.IsNullOrWhiteSpace(apiKey))
-            throw new PaymentMethodUnavailableException("DePix API key not configured");
+        if (effectiveConfig.RequiresCredentialMigration)
+            throw new PaymentMethodUnavailableException("Replace the legacy Eulen API token with client credentials in Pix settings.");
+        if (!effectiveConfig.CredentialsConfigured)
+            throw new PaymentMethodUnavailableException("Eulen client credentials or webhook secret are missing in Pix settings.");
+
+        var clientId = effectiveConfig.ClientId!;
+        var clientSecret = secretProtector.Unprotect(effectiveConfig.EncryptedClientSecret!);
+        if (string.IsNullOrWhiteSpace(clientSecret))
+            throw new PaymentMethodUnavailableException("The stored Eulen client secret could not be read. Enter it again in Pix settings.");
 
         var amountInCents = (int)Math.Round(context.Prompt.Calculate().Due * 100m, MidpointRounding.AwayFromZero);
-
-        using var client = depixService.CreateDepixClient(apiKey);
 
         var metadata = context.InvoiceEntity.Metadata?.AdditionalData;
         var formValues = TryParseFormResponse(GetCurrentFormResponse());
@@ -90,6 +92,8 @@ public class PixPaymentMethodHandler(
             metadata,
             metadata?.ContainsKey(P2PDepixAddressMetadataKey) is true ? null : formValues,
             out p2PDestinationAddress);
+
+        await eulenClient.PrepareDepositAsync(clientId, clientSecret, CancellationToken.None);
         string address;
 
         string? depixSplitAddress = null;
@@ -116,18 +120,33 @@ public class PixPaymentMethodHandler(
             throw new PaymentMethodUnavailableException(ex.Message);
         }
 
-        var deposit = await depixService.RequestDepositAsync(
-            client, 
-            amountInCents, 
-            address, 
-            pixCfg,
-            effectiveConfig.UseWhitelist,
-            endUserTaxNumber,
-            CancellationToken.None,
-            depixSplitAddress,
-            p2PCommissionPercent);
+        using var client = await eulenClient.CreateDepositClientAsync(clientId, clientSecret, CancellationToken.None);
+        try
+        {
+            var deposit = await depixService.RequestDepositAsync(
+                client,
+                amountInCents,
+                address,
+                pixCfg,
+                effectiveConfig.UseWhitelist,
+                endUserTaxNumber,
+                CancellationToken.None,
+                depixSplitAddress,
+                p2PCommissionPercent);
 
-        depixService.ApplyPromptDetails(context, deposit, address, amountInCents, p2PMode, depixSplitAddress, p2PCommissionPercent);
+            depixService.ApplyPromptDetails(context, deposit, address, amountInCents, p2PMode, depixSplitAddress, p2PCommissionPercent);
+        }
+        catch (EulenDepositException ex)
+        {
+            var accessToken = client.DefaultRequestHeaders.Authorization?.Parameter;
+            if (ex.StatusCode == HttpStatusCode.Unauthorized && accessToken is not null)
+                eulenClient.InvalidateAccessToken(clientId, clientSecret, accessToken);
+
+            if (ex.RetryAfter is { } retryAfter)
+                eulenClient.DeferDeposits(clientId, clientSecret, accessToken, retryAfter);
+
+            throw;
+        }
     }
 
     private static bool TryGetP2PDestinationAddress(

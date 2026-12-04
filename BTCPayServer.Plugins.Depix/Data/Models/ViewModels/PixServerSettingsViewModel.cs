@@ -3,7 +3,10 @@ namespace BTCPayServer.Plugins.Depix.Data.Models.ViewModels;
 
 public class PixServerSettingsViewModel
 {
-    public string? ApiKey { get; set; }
+    public string? ClientId { get; set; }
+    public string? ClientSecret { get; set; }
+    public bool CredentialsConfigured { get; set; }
+    public bool RequiresCredentialMigration { get; set; }
 
     public string? WebhookUrl { get; set; }
     public string? WebhookSecretDisplay { get; set; }
@@ -12,9 +15,6 @@ public class PixServerSettingsViewModel
     public bool RegenerateWebhookSecret { get; set; }
 
     public string? TelegramRegisterCommand { get; set; }
-
-    public bool ApiKeyConfigured { get; set; }
-    public bool IsServerCfgValid { get; set; }
 
     public bool UseWhitelist { get; set; }
     public bool PassFeeToCustomer { get; set; }

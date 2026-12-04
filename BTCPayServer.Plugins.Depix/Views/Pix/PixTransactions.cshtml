@@ -66,12 +66,20 @@
         </a>
     </div>
 }
-else if (!Model.ConfigStatus.ApiKeyConfigured)
+else if (!Model.ConfigStatus.CredentialsConfigured)
 {
     <div class="alert alert-warning d-flex align-items-center justify-content-between" role="alert">
         <div>
-            <strong>DePix API key missing.</strong>
-            <span class="ms-2">Add your DePix API key to enable Pix transactions.</span>
+            @if (Model.ConfigStatus.RequiresCredentialMigration)
+            {
+                <strong>Update your Eulen credentials.</strong>
+                <span class="ms-2">Replace the legacy API token with Eulen client credentials in Pix settings.</span>
+            }
+            else
+            {
+                <strong>Eulen credentials missing.</strong>
+                <span class="ms-2">Configure Eulen client credentials to enable Pix transactions.</span>
+            }
         </div>
         <a class="btn btn-sm btn-primary"
            asp-controller="Pix"
@@ -79,7 +87,7 @@ else if (!Model.ConfigStatus.ApiKeyConfigured)
            asp-route-walletId="@Model.WalletId"
            asp-route-storeId="@Model.StoreId"
         >
-            Add API Key
+            Configure Pix
         </a>
     </div>
 }

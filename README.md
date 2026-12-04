@@ -15,7 +15,7 @@ Accept **Pix** payments in your BTCPay Server store and receive funds in **DePix
 ## Requirements
 
 * BTCPay Server 2.x
-* A **DePix partner API key** from [depix.info](https://www.depix.info/#partners)
+* An Eulen partner account with **client credentials** scoped to `deposit`. Request partner access at [depix.info](https://www.depix.info/#partners).
 
 ## Quick Start
 
@@ -23,8 +23,8 @@ Accept **Pix** payments in your BTCPay Server store and receive funds in **DePix
 1. Install the plugin in BTCPay: **Plugins -> Manage Plugins -> DePix**.
 2. Restart BTCPay when prompted.
 3. Create or connect your **DePix wallet**.
-4. Configure Pix in **Wallets -> Pix -> Settings**, or use server-wide configuration from **Server Settings -> Pix**.
-5. Register the webhook in the DePix Telegram bot using the command shown after saving settings.
+4. In your private Eulen Telegram channel, create credentials with `/addclientcredentials <label> deposit`. Enter the client ID and secret in **Wallets -> Pix -> Settings** or **Server Settings -> Pix**.
+5. For a new connection, register the webhook in the Eulen Telegram bot using the command shown after saving settings.
 6. Make sure invoices and POS forms provide payer CPF/CNPJ as `endUserTaxNumber`.
 
 Full setup details are in [Configuration](docs/configuration.md).
@@ -54,9 +54,9 @@ See [Checkout Requirements](docs/checkout-requirements.md) for invoice, API, and
 
 ## FAQ
 
-**Where do I get the DePix API key?**
+**How do I migrate from a legacy API token?**
 
-Request one at [https://www.depix.info/#partners](https://www.depix.info/#partners).
+Create client credentials for the same Eulen partner account and save them in the existing Pix settings. Your webhook registration can continue using its existing URL and secret. See [Migrating an existing connection](docs/configuration.md#migrating-an-existing-connection).
 
 **Is the webhook mandatory?**
 

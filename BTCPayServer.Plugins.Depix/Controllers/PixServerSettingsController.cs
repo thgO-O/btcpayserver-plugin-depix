@@ -16,7 +16,7 @@ namespace BTCPayServer.Plugins.Depix.Controllers;
 public class PixServerSettingsController(
     ISettingsRepository settingsRepository,
     ISecretProtector protector,
-    DepixService depixService)
+    EulenClient eulenClient)
     : Controller
 {
     private const string OneShotSecretKey = "ServerOneShotSecret";
@@ -28,18 +28,8 @@ public class PixServerSettingsController(
 
         var webhookUrl = Utils.BuildWebhookUrl(Request);
 
-        var maskedApiKey = "";
-        if (!string.IsNullOrEmpty(cfg.EncryptedApiKey))
-        {
-            var plain = protector.Unprotect(cfg.EncryptedApiKey);
-            if (!string.IsNullOrEmpty(plain))
-                maskedApiKey = "••••••••" + plain[^4..];
-        }
-
         var oneShotSecret = TempData[OneShotSecretKey] as string;
-
-        var apiKeyConfigured = !string.IsNullOrEmpty(cfg.EncryptedApiKey);
-        var isServerCfgValid = DepixService.IsConfigValid(cfg.EncryptedApiKey, cfg.WebhookSecretHashHex);
+        var credentialsConfigured = !string.IsNullOrEmpty(cfg.ClientId) && !string.IsNullOrEmpty(cfg.EncryptedClientSecret);
 
         string secretDisplay;
         if (!string.IsNullOrEmpty(oneShotSecret))
@@ -51,7 +41,7 @@ public class PixServerSettingsController(
 
         var model = new PixServerSettingsViewModel
         {
-            ApiKey = maskedApiKey,
+            ClientId = cfg.ClientId,
 
             WebhookUrl = webhookUrl,
             WebhookSecretDisplay = secretDisplay,
@@ -63,8 +53,8 @@ public class PixServerSettingsController(
                 ? null
                 : $"/registerwebhook deposit {webhookUrl} {oneShotSecret}",
 
-            ApiKeyConfigured = apiKeyConfigured,
-            IsServerCfgValid = isServerCfgValid,
+            CredentialsConfigured = credentialsConfigured,
+            RequiresCredentialMigration = !credentialsConfigured && !string.IsNullOrEmpty(cfg.EncryptedApiKey),
             UseWhitelist = cfg.UseWhitelist,
             PassFeeToCustomer = cfg.PassFeeToCustomer
         };
@@ -77,43 +67,35 @@ public class PixServerSettingsController(
     public async Task<IActionResult> PixServerSettings(PixServerSettingsViewModel viewModel)
     {
         var cfg = await settingsRepository.GetSettingAsync<PixServerConfig>() ?? new PixServerConfig();
-        cfg.UseWhitelist = viewModel.UseWhitelist;
-        cfg.PassFeeToCustomer = viewModel.PassFeeToCustomer;
-
-        var newApiKey = !string.IsNullOrWhiteSpace(viewModel.ApiKey) && !viewModel.ApiKey.Contains('•');
-        if (newApiKey)
+        var (credentials, credentialError) = await EulenCredentialSettings.PrepareAsync(
+            cfg.ClientId, viewModel.ClientId, viewModel.ClientSecret, eulenClient, protector, HttpContext.RequestAborted);
+        if (credentialError is not null)
         {
-            var candidate = viewModel.ApiKey!.Trim();
-
-            var validationResult = await depixService.ValidateApiKeyAsync(candidate, HttpContext.RequestAborted);
-            if (!validationResult.IsValid)
-            {
-                TempData[WellKnownTempData.ErrorMessage] = validationResult.Message;
-                return RedirectToAction(nameof(PixServerSettings));
-            }
-
-            cfg.EncryptedApiKey = protector.Protect(candidate);
+            TempData[WellKnownTempData.ErrorMessage] = credentialError;
+            return RedirectToAction(nameof(PixServerSettings));
+        }
+        if (credentials is not null)
+        {
+            cfg.ClientId = credentials.ClientId;
+            cfg.EncryptedClientSecret = credentials.EncryptedClientSecret;
+            cfg.EncryptedApiKey = null;
         }
 
-        string? oneShotSecretToDisplay = null;
-        var serverHasApiKey = !string.IsNullOrEmpty(cfg.EncryptedApiKey);
-
-        if (serverHasApiKey)
+        if (string.IsNullOrEmpty(cfg.ClientId) || string.IsNullOrEmpty(cfg.EncryptedClientSecret))
         {
-            var needsInitialSecret = string.IsNullOrEmpty(cfg.WebhookSecretHashHex);
-            if (needsInitialSecret || viewModel.RegenerateWebhookSecret)
-            {
-                var newSecret = Utils.GenerateHexSecret32();
-                cfg.WebhookSecretHashHex = Utils.ComputeSecretHash(newSecret);
-                oneShotSecretToDisplay = newSecret;
-            }
-        }
-        else
-        {
-            TempData[WellKnownTempData.ErrorMessage] = "Set the DePix API key first.";
+            TempData[WellKnownTempData.ErrorMessage] = "Enter the Eulen client ID and client secret first.";
             return RedirectToAction(nameof(PixServerSettings));
         }
 
+        string? oneShotSecretToDisplay = null;
+        if (string.IsNullOrEmpty(cfg.WebhookSecretHashHex) || viewModel.RegenerateWebhookSecret)
+        {
+            oneShotSecretToDisplay = Utils.GenerateHexSecret32();
+            cfg.WebhookSecretHashHex = Utils.ComputeSecretHash(oneShotSecretToDisplay);
+        }
+
+        cfg.UseWhitelist = viewModel.UseWhitelist;
+        cfg.PassFeeToCustomer = viewModel.PassFeeToCustomer;
         await settingsRepository.UpdateSetting(cfg);
 
         if (!string.IsNullOrEmpty(oneShotSecretToDisplay))

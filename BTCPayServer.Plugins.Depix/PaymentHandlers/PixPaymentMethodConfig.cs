@@ -4,9 +4,11 @@ namespace BTCPayServer.Plugins.Depix.PaymentHandlers;
 public class PixPaymentMethodConfig
 {
     /// <summary>
-    /// Encrypted API Key for DePix service
+    /// Legacy Eulen token retained to detect configurations that require migration.
     /// </summary>
     public string? EncryptedApiKey { get; set; }
+    public string? ClientId { get; set; }
+    public string? EncryptedClientSecret { get; set; }
 
     /// <summary>
     /// Hex-encoded hash of the webhook secret

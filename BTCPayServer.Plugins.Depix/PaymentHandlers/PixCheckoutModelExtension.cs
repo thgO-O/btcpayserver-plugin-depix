@@ -17,7 +17,7 @@ public class PixCheckoutModelExtension : ICheckoutModelExtension
         context.Model.ExpirationSeconds = 900;
         context.Model.Activated = true;
         context.Model.InvoiceBitcoinUrl = context.Prompt.Details["copyPaste"]?.ToString();
-        context.Model.InvoiceBitcoinUrlQR = context.Prompt.Destination;
+        context.Model.InvoiceBitcoinUrlQR = context.Prompt.Details["qrImageUrl"]?.ToString();
         context.Model.ShowPayInWalletButton = false;
         context.Model.CelebratePayment = true;
     }

@@ -33,6 +33,7 @@ public class PixController(
     PaymentMethodHandlerDictionary handlers,
     ISecretProtector protector,
     DepixService depixService,
+    EulenClient eulenClient,
     FormDataService formDataService,
     AppService appService)
     : Controller
@@ -56,26 +57,18 @@ public class PixController(
         var cfg = StoreData.GetPaymentMethodConfig<PixPaymentMethodConfig>(pmid, handlers);
         var webhookUrl = Utils.BuildWebhookUrl(Request, StoreData.Id);
 
-        var serverCfg = await depixService.GetServerConfigAsync();
-        var isServerCfgValid = DepixService.IsConfigValid(serverCfg.EncryptedApiKey, serverCfg.WebhookSecretHashHex);
-        var isStoreCfgValid = DepixService.IsConfigValid(cfg?.EncryptedApiKey, cfg?.WebhookSecretHashHex);
+        var isStoreCfgValid = DepixService.IsConfigValid(cfg?.ClientId, cfg?.EncryptedClientSecret, cfg?.WebhookSecretHashHex);
         var effectiveCfg = await depixService.GetEffectiveConfigAsync(cfg);
-        var effectiveUsesServer = effectiveCfg.Source == DepixService.DepixConfigSource.Server;
-
-        var maskedApiKey = "";
-        if (!string.IsNullOrEmpty(cfg?.EncryptedApiKey))
-        {
-            var plain = protector.Unprotect(cfg.EncryptedApiKey);
-            if (!string.IsNullOrEmpty(plain))
-                maskedApiKey = "••••••••" + plain[^4..];
-        }
+        var effectiveUsesServer = effectiveCfg.Source == DepixService.DepixConfigSource.Server &&
+                                  effectiveCfg.CredentialsConfigured;
+        var storeRequiresMigration = !isStoreCfgValid && !string.IsNullOrWhiteSpace(cfg?.EncryptedApiKey);
 
         var oneShotSecret = TempData["OneShotSecret"] as string;
 
         string secretDisplay;
         if (!string.IsNullOrEmpty(oneShotSecret))
             secretDisplay = "";
-        else if (isStoreCfgValid)
+        else if (!string.IsNullOrEmpty(cfg?.WebhookSecretHashHex))
             secretDisplay = "<stored securely – regenerate to view a new one>";
         else if (effectiveUsesServer)
             secretDisplay = "<using server configuration>";
@@ -89,7 +82,11 @@ public class PixController(
         var model = new PixStoreViewModel
         {
             IsEnabled = cfg is { IsEnabled: true },
-            ApiKey = maskedApiKey,
+            ClientId = cfg?.ClientId,
+            StoreRequiresCredentialMigration = storeRequiresMigration,
+            ServerRequiresCredentialMigration = !storeRequiresMigration &&
+                                               effectiveCfg.Source == DepixService.DepixConfigSource.Server &&
+                                               effectiveCfg.RequiresCredentialMigration,
             UseWhitelist = cfg is { UseWhitelist: true },
             PassFeeToCustomer = cfg is { PassFeeToCustomer: true },
             P2PMode = cfg is { P2PMode: true },
@@ -102,7 +99,6 @@ public class PixController(
             RegenerateWebhookSecret = false,
             TelegramRegisterCommand = telegramCommand,
             IsStoreCfgValid = isStoreCfgValid,
-            IsServerCfgValid = isServerCfgValid,
             EffectiveUsesServerConfig = effectiveUsesServer
         };
         return View(model);
@@ -123,20 +119,6 @@ public class PixController(
 
         var cfg = store.GetPaymentMethodConfig<PixPaymentMethodConfig>(pmid, handlers)
                   ?? new PixPaymentMethodConfig();
-        var newApiKey = !string.IsNullOrWhiteSpace(viewModel.ApiKey) && !viewModel.ApiKey.Contains('•');
-        if (newApiKey)
-        {
-            var candidate = viewModel.ApiKey!.Trim();
-
-            var validationResult = await depixService.ValidateApiKeyAsync(candidate, HttpContext.RequestAborted);
-            if (!validationResult.IsValid)
-            {
-                TempData[WellKnownTempData.ErrorMessage] = validationResult.Message;
-                return RedirectToAction(nameof(PixSettings), new { walletId });
-            }
-            cfg.EncryptedApiKey = protector.Protect(candidate);
-        }
-
         var splitAddress = viewModel.DepixSplitAddress?.Trim();
         var splitFeeRaw = viewModel.SplitFee?.Trim();
         var p2PCommissionRaw = viewModel.P2PCommissionPercent?.Trim();
@@ -186,9 +168,25 @@ public class PixController(
             viewModel.P2PCommissionPercent = null;
         }
         
+        var hasStoredCredentials = !string.IsNullOrEmpty(cfg.ClientId) && !string.IsNullOrEmpty(cfg.EncryptedClientSecret);
+        var usesLegacyToken = !string.IsNullOrEmpty(cfg.EncryptedApiKey);
+        var (credentials, credentialError) = await EulenCredentialSettings.PrepareAsync(
+            cfg.ClientId, viewModel.ClientId, viewModel.ClientSecret, eulenClient, protector, HttpContext.RequestAborted);
+        if (credentialError is not null)
+        {
+            TempData[WellKnownTempData.ErrorMessage] = credentialError;
+            return RedirectToAction(nameof(PixSettings), new { walletId });
+        }
+        if (credentials is not null)
+        {
+            cfg.ClientId = credentials.ClientId;
+            cfg.EncryptedClientSecret = credentials.EncryptedClientSecret;
+            cfg.EncryptedApiKey = null;
+        }
+
         string? oneShotSecretToDisplay = null;
-        var storeHasApiKey = !string.IsNullOrEmpty(cfg.EncryptedApiKey);
-        if (storeHasApiKey)
+        var storeHasCredentials = !string.IsNullOrEmpty(cfg.ClientId) && !string.IsNullOrEmpty(cfg.EncryptedClientSecret);
+        if (storeHasCredentials)
         {
             var needsInitialSecret = string.IsNullOrEmpty(cfg.WebhookSecretHashHex);
             if (needsInitialSecret || viewModel.RegenerateWebhookSecret)
@@ -200,13 +198,15 @@ public class PixController(
         }
         
         var effective = await depixService.GetEffectiveConfigAsync(cfg);
-        var effectiveConfigured = effective.Source != DepixService.DepixConfigSource.None;
-        var requestedEnable = newApiKey || viewModel.IsEnabled;
-        var willEnable = requestedEnable && effectiveConfigured;
+        var firstSetup = credentials is not null && !hasStoredCredentials && !usesLegacyToken;
+        var willEnable = firstSetup || viewModel.IsEnabled;
 
-        if (requestedEnable && !effectiveConfigured)
+        if (willEnable && !effective.CredentialsConfigured)
+        {
             TempData[WellKnownTempData.ErrorMessage] =
-                "Cannot enable DePix: neither store nor server configuration is complete (API key + webhook secret).";
+                "Cannot enable Pix without Eulen client credentials and a webhook secret. Configure the store or server connection first.";
+            return RedirectToAction(nameof(PixSettings), new { walletId });
+        }
 
         cfg.IsEnabled = willEnable;
         cfg.UseWhitelist = viewModel.UseWhitelist;

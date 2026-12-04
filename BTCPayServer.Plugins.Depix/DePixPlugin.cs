@@ -1,3 +1,5 @@
+using System;
+using System.Net.Http;
 using BTCPayServer.Abstractions.Contracts;
 using BTCPayServer.Abstractions.Models;
 using BTCPayServer.Hosting;
@@ -27,8 +29,16 @@ public class DePixPlugin : BaseBTCPayServerPlugin
         var plugins = (PluginServiceCollection)services;
 
         plugins.AddSingleton<DepixService>();
+        plugins.AddSingleton<EulenClient>();
         plugins.AddSingleton<ISecretProtector, SecretProtector>();
-        plugins.AddHttpClient();
+        plugins.AddHttpClient(EulenClient.HttpClientName, client =>
+            client.BaseAddress = new Uri("https://depix.eulen.app/api/"))
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler
+            {
+                AllowAutoRedirect = false,
+                UseCookies = false
+            })
+            .RedactLoggedHeaders(static _ => true);
         plugins.AddHostedService<P2PInvoicePaymentMethodRestrictor>();
 
         plugins.AddSingleton(provider =>
