@@ -80,7 +80,8 @@ public abstract class PlaywrightBaseTest : IAsyncLifetime
         bool p2PMode = false,
         string? p2PCommissionPercent = null,
         string? depixSplitAddress = null,
-        string? splitFee = null)
+        string? splitFee = null,
+        bool useLegacyToken = false)
     {
         var storeId = Tester.StoreId ?? throw new InvalidOperationException("Create a store before seeding Pix configuration.");
         var storeRepository = Server.PayTester.GetService<StoreRepository>();
@@ -89,13 +90,19 @@ public abstract class PlaywrightBaseTest : IAsyncLifetime
 
         var config = new JObject
         {
-            ["encryptedApiKey"] = ProtectSecret("fixture-api-key"),
             ["webhookSecretHashHex"] = ComputeSecretHash("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"),
             ["isEnabled"] = isEnabled,
             ["useWhitelist"] = useWhitelist,
             ["passFeeToCustomer"] = passFeeToCustomer,
             ["p2PMode"] = p2PMode
         };
+        if (useLegacyToken)
+            config["encryptedApiKey"] = ProtectSecret("fixture-legacy-token");
+        else
+        {
+            config["clientId"] = "fixture-store-client-id";
+            config["encryptedClientSecret"] = ProtectSecret("fixture-store-client-secret");
+        }
         if (p2PCommissionPercent is not null)
             config["p2PCommissionPercent"] = p2PCommissionPercent;
         if (depixSplitAddress is not null)
@@ -125,6 +132,8 @@ public abstract class PlaywrightBaseTest : IAsyncLifetime
             return null;
 
         return new PixStoreConfigSnapshot(
+            config.Value<string>("clientId") ?? config.Value<string>("ClientId"),
+            config.Value<string>("encryptedClientSecret") ?? config.Value<string>("EncryptedClientSecret"),
             config.Value<string>("encryptedApiKey") ?? config.Value<string>("EncryptedApiKey"),
             config.Value<string>("webhookSecretHashHex") ?? config.Value<string>("WebhookSecretHashHex"),
             config.Value<bool?>("isEnabled") ?? config.Value<bool?>("IsEnabled") ?? false,
@@ -149,7 +158,8 @@ public abstract class PlaywrightBaseTest : IAsyncLifetime
         var config = Activator.CreateInstance(configType)
                     ?? throw new InvalidOperationException($"Could not create {PixServerConfigTypeName}.");
 
-        configType.GetProperty("EncryptedApiKey")!.SetValue(config, ProtectSecret("fixture-server-api-key"));
+        configType.GetProperty("ClientId")!.SetValue(config, "fixture-server-client-id");
+        configType.GetProperty("EncryptedClientSecret")!.SetValue(config, ProtectSecret("fixture-server-client-secret"));
         configType.GetProperty("WebhookSecretHashHex")!.SetValue(config, ComputeSecretHash("abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"));
         configType.GetProperty("UseWhitelist")!.SetValue(config, useWhitelist);
         configType.GetProperty("PassFeeToCustomer")!.SetValue(config, passFeeToCustomer);
@@ -181,18 +191,22 @@ public abstract class PlaywrightBaseTest : IAsyncLifetime
                ?? throw new InvalidOperationException("Could not find the runtime-loaded DePix plugin assembly.");
     }
 
-    private string ProtectSecret(string value)
+    protected string UnprotectSecret(string value) => InvokeSecretProtector("Unprotect", value);
+
+    private string ProtectSecret(string value) => InvokeSecretProtector("Protect", value);
+
+    private string InvokeSecretProtector(string operation, string value)
     {
         var pluginAssembly = GetPluginRuntimeAssembly();
         var protectorType = pluginAssembly.GetType(SecretProtectorTypeName)
                             ?? throw new InvalidOperationException($"Could not find {SecretProtectorTypeName} in plugin runtime assembly.");
         var protector = Server.PayTester.ServiceProvider.GetService(protectorType)
                         ?? throw new InvalidOperationException("Could not resolve runtime-loaded ISecretProtector.");
-        var protectMethod = protectorType.GetMethod("Protect", [typeof(string)])
-                            ?? throw new InvalidOperationException("Could not find ISecretProtector.Protect.");
+        var method = protectorType.GetMethod(operation, [typeof(string)])
+                     ?? throw new InvalidOperationException($"Could not find ISecretProtector.{operation}.");
 
-        return (string)(protectMethod.Invoke(protector, [value])
-                        ?? throw new InvalidOperationException("ISecretProtector.Protect returned null."));
+        return (string)(method.Invoke(protector, [value])
+                        ?? throw new InvalidOperationException($"ISecretProtector.{operation} returned null."));
     }
 
     private static string ComputeSecretHash(string secret)
@@ -202,6 +216,8 @@ public abstract class PlaywrightBaseTest : IAsyncLifetime
     }
 
     protected sealed record PixStoreConfigSnapshot(
+        string? ClientId,
+        string? EncryptedClientSecret,
         string? EncryptedApiKey,
         string? WebhookSecretHashHex,
         bool IsEnabled,

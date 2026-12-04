@@ -21,18 +21,29 @@
 
     <div class="row">
         <div class="col-md-8">
-
-            <div class="form-group my-4">
-                <label asp-for="ApiKey">DePix API Key (server)</label>
-                <input asp-for="ApiKey" type="text" class="form-control" />
-                <span asp-validation-for="ApiKey" class="text-danger"></span>
-
+            @if (Model.RequiresCredentialMigration)
+            {
+                <div class="alert alert-warning mt-4 mb-0" role="alert">
+                    Eulen retired the legacy API token. Enter Eulen client credentials to restore Pix checkout for stores using the server connection.
+                </div>
+            }
+            <div class="form-group mt-4 mb-0">
+                <label asp-for="ClientId">Eulen client ID</label>
+                <input asp-for="ClientId" type="text" class="form-control" autocomplete="off" />
                 <small class="form-text text-muted">
-                    Stored encrypted. This configuration is used by stores that do not have a complete store configuration (API key + secret).
+                    Create server credentials in the Eulen Telegram bot with <code>/addclientcredentials &lt;label&gt; deposit</code>.
                 </small>
             </div>
+            <div class="form-group my-3">
+                <label asp-for="ClientSecret">Eulen client secret</label>
+                <input asp-for="ClientSecret" type="password" class="form-control" autocomplete="new-password" />
+                @if (!string.IsNullOrEmpty(Model.ClientId))
+                {
+                    <small class="form-text text-muted">Leave blank to keep the stored secret for this client ID.</small>
+                }
+            </div>
 
-            @if (Model.ApiKeyConfigured)
+            @if (Model.CredentialsConfigured || Model.RequiresCredentialMigration)
             {
                 <div class="my-3">
                     <label class="d-flex align-items-center">
@@ -137,7 +148,7 @@
             else
             {
                 <div class="alert alert-warning my-4">
-                    Set the DePix API key and click Save to generate the webhook secret.
+                    Enter the Eulen client ID and client secret and save to generate the webhook secret.
                 </div>
             }
         </div>

@@ -8,10 +8,10 @@ public class PixStoreViewModel
     /// </summary>
     public bool IsEnabled { get; set; }
 
-    /// <summary>
-    /// The DePix API Key
-    /// </summary>
-    public string? ApiKey { get; set; }
+    public string? ClientId { get; set; }
+    public string? ClientSecret { get; set; }
+    public bool StoreRequiresCredentialMigration { get; set; }
+    public bool ServerRequiresCredentialMigration { get; set; }
 
     /// <summary>
     /// The webhook URL to be configured in DePix
@@ -72,11 +72,6 @@ public class PixStoreViewModel
     /// Whether the store configuration is valid
     /// </summary>
     public bool IsStoreCfgValid { get; set; }
-
-    /// <summary>
-    /// Whether the server configuration is valid
-    /// </summary>
-    public bool IsServerCfgValid { get; set; }
 
     /// <summary>
     /// Whether the effective configuration uses the server configuration

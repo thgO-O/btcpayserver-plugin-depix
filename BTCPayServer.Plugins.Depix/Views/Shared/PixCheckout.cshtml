@@ -1,9 +1,15 @@
 <template id="PixCheckout">
     <div class="payment-box text-center">
         <img
+            v-if="model.invoiceBitcoinUrlQR && !hostedImageFailed"
             :src="model.invoiceBitcoinUrlQR"
+            v-on:error="hostedImageFailed = true"
             class="img-fluid d-block mx-auto my-3"
+            alt="QR Code Pix"
         />
+        <div v-else-if="model.invoiceBitcoinUrl" class="qr-container mx-auto my-3">
+            <qrcode :value="model.invoiceBitcoinUrl" tag="div" :options="{ margin: 4, type: 'svg' }"></qrcode>
+        </div>
         <p class="mb-3">Para fazer o pagamento, aponte a câmera para o QR Code</p>
 
         <div class="input-group mb-3">
@@ -37,6 +43,15 @@
 <script>
     Vue.component("PixCheckout", {
         props: ["model"],
-        template: "#PixCheckout"
+        template: "#PixCheckout",
+        components: { qrcode: VueQrcode },
+        data() {
+            return { hostedImageFailed: false };
+        },
+        watch: {
+            "model.invoiceBitcoinUrlQR"() {
+                this.hostedImageFailed = false;
+            }
+        }
     });
 </script>

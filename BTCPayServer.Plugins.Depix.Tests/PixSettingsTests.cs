@@ -1,11 +1,17 @@
+using System.Net;
+using System.Net.Http.Json;
 using BTCPayServer.Abstractions.Form;
 using BTCPayServer.Abstractions.Models;
 using BTCPayServer.Data;
 using BTCPayServer.Forms;
+using BTCPayServer.Plugins.Depix.Services;
 using BTCPayServer.Plugins.PointOfSale;
 using BTCPayServer.Services.Apps;
 using BTCPayServer.Tests;
+using Microsoft.Extensions.Http;
+using Microsoft.Extensions.Options;
 using Microsoft.Playwright;
+using Newtonsoft.Json.Linq;
 using Xunit;
 using Xunit.Abstractions;
 
@@ -27,7 +33,8 @@ public class PixSettingsTests : PlaywrightBaseTest
         await GoToPixSettingsAsync();
 
         await Page.GetByRole(AriaRole.Heading, new() { Name = "Pix Settings" }).WaitForAsync();
-        await Page.Locator("#ApiKey").WaitForAsync();
+        await Page.Locator("#ClientId").WaitForAsync();
+        Assert.Equal("password", await Page.Locator("#ClientSecret").GetAttributeAsync("type"));
         await Page.GetByText("DePix is not configured.", new() { Exact = false }).WaitForAsync();
 
         Assert.Contains($"/stores/{Tester.StoreId}/pix/settings", Page.Url);
@@ -40,6 +47,10 @@ public class PixSettingsTests : PlaywrightBaseTest
         await InitializeStoreOwnerAsync();
         await SeedValidStorePixConfigAsync();
         await GoToPixSettingsAsync();
+        var previous = await GetStorePixConfigAsync();
+        Assert.NotNull(previous);
+        Assert.Equal(previous.ClientId, await Page.Locator("#ClientId").InputValueAsync());
+        Assert.Empty(await Page.Locator("#ClientSecret").InputValueAsync());
 
         await Page.Locator("#IsEnabled").SetCheckedAsync(true);
         await Page.GetByText("Payment options").ClickAsync();
@@ -53,6 +64,10 @@ public class PixSettingsTests : PlaywrightBaseTest
         await Page.GetByText("Payment options").ClickAsync();
         Assert.True(await Page.Locator("#PassFeeToCustomer").IsCheckedAsync());
         Assert.True(await Page.Locator("#UseWhitelist").IsCheckedAsync());
+        var saved = await GetStorePixConfigAsync();
+        Assert.NotNull(saved);
+        Assert.Equal(previous.EncryptedClientSecret, saved.EncryptedClientSecret);
+        Assert.Equal(previous.WebhookSecretHashHex, saved.WebhookSecretHashHex);
         await AssertPixIdentificationFormReady();
         await AssertNoPointOfSaleAppsCreated();
     }
@@ -359,10 +374,140 @@ public class PixSettingsTests : PlaywrightBaseTest
         var storeConfig = await GetStorePixConfigAsync();
         Assert.NotNull(storeConfig);
         Assert.True(storeConfig!.IsEnabled);
+        Assert.Null(storeConfig.ClientId);
+        Assert.Null(storeConfig.EncryptedClientSecret);
         Assert.Null(storeConfig.EncryptedApiKey);
         Assert.Null(storeConfig.WebhookSecretHashHex);
         await AssertPixIdentificationFormReady();
         await AssertNoPointOfSaleAppsCreated();
+    }
+
+    [Fact(Timeout = TestUtils.TestTimeout)]
+    [Trait("Category", "PlaywrightUITest")]
+    public async Task DisabledLegacyStoreRejectsWebhookRegenerationWithoutStoreCredentials()
+    {
+        await InitializeStoreOwnerAsync();
+        await SeedValidServerPixConfigAsync();
+        await SeedValidStorePixConfigAsync(useLegacyToken: true);
+        var previous = await GetStorePixConfigAsync();
+        Assert.NotNull(previous);
+        Assert.NotNull(previous.WebhookSecretHashHex);
+        Assert.False(previous.IsEnabled);
+        await GoToPixSettingsAsync();
+
+        await Page.GetByText("Webhook", new() { Exact = true }).ClickAsync();
+        await Page.Locator("#RegenerateWebhookSecret").SetCheckedAsync(true);
+        await Page.GetByRole(AriaRole.Button, new() { Name = "Save" }).ClickAsync();
+
+        await Tester.FindAlertMessage(StatusMessageModel.StatusSeverity.Error,
+            "Enter Eulen client credentials for this store before regenerating its webhook secret.");
+        Assert.Equal(previous, await GetStorePixConfigAsync());
+        Assert.Equal(0, await Page.Locator("#OneShotSecret").CountAsync());
+        Assert.Contains("stored securely", await Page.Locator("#WebhookSecretDisplay").InputValueAsync());
+
+        Assert.False(await Page.Locator("#RegenerateWebhookSecret").IsCheckedAsync());
+        await Page.GetByRole(AriaRole.Button, new() { Name = "Save" }).ClickAsync();
+
+        await Tester.FindAlertMessage(partialText: "Pix configuration applied");
+        Assert.Equal(previous, await GetStorePixConfigAsync());
+    }
+
+    [Theory(Timeout = TestUtils.TestTimeout)]
+    [InlineData(false)]
+    [InlineData(true)]
+    [Trait("Category", "PlaywrightUITest")]
+    public async Task ExistingStoreWithLegacyTokenCanMigrateWithoutUsingServerCredentials(bool regenerateWebhookSecret)
+    {
+        const string newClientId = "replacement-client-id";
+        const string newClientSecret = "replacement-client-secret";
+        var eulen = new StoreMigrationLoginStub();
+        var options = Server.PayTester.GetService<IOptionsMonitor<HttpClientFactoryOptions>>();
+        options.Get(EulenClient.HttpClientName).HttpMessageHandlerBuilderActions.Add(builder =>
+        {
+            builder.PrimaryHandler.Dispose();
+            builder.PrimaryHandler = eulen;
+        });
+
+        await InitializeStoreOwnerAsync();
+        await SeedValidServerPixConfigAsync();
+        await SeedValidStorePixConfigAsync(isEnabled: true, useLegacyToken: true);
+        var previous = await GetStorePixConfigAsync();
+        Assert.NotNull(previous);
+        Assert.NotNull(previous.EncryptedApiKey);
+        Assert.NotNull(previous.WebhookSecretHashHex);
+        await GoToPixSettingsAsync();
+
+        await Page.GetByText("Eulen retired the legacy API token.", new() { Exact = false }).WaitForAsync();
+        Assert.Equal(0, await Page.GetByText("Server-level DePix configuration is available for this store.").CountAsync());
+        Assert.True(await Page.Locator("#IsEnabled").IsCheckedAsync());
+        Assert.Empty(await Page.Locator("#ClientSecret").InputValueAsync());
+
+        await Page.Locator("#ClientId").FillAsync(newClientId);
+        await Page.GetByRole(AriaRole.Button, new() { Name = "Save" }).ClickAsync();
+
+        await Tester.FindAlertMessage(StatusMessageModel.StatusSeverity.Error, "Enter both the Eulen client ID and client secret");
+        Assert.Equal(previous, await GetStorePixConfigAsync());
+        Assert.Empty(eulen.Logins);
+
+        await Page.Locator("#ClientId").FillAsync(newClientId);
+        await Page.Locator("#ClientSecret").FillAsync(newClientSecret);
+        if (regenerateWebhookSecret)
+        {
+            await Page.GetByText("Webhook", new() { Exact = true }).ClickAsync();
+            await Page.Locator("#RegenerateWebhookSecret").SetCheckedAsync(true);
+        }
+        await Page.GetByRole(AriaRole.Button, new() { Name = "Save" }).ClickAsync();
+
+        await Tester.FindAlertMessage(partialText: "Pix configuration applied");
+        var login = Assert.Single(eulen.Logins);
+        Assert.Equal(newClientId, login.Value<string>("client_id"));
+        Assert.Equal(newClientSecret, login.Value<string>("client_secret"));
+
+        var migrated = await GetStorePixConfigAsync();
+        Assert.NotNull(migrated);
+        Assert.Equal(newClientId, migrated.ClientId);
+        Assert.NotNull(migrated.EncryptedClientSecret);
+        Assert.Equal(newClientSecret, UnprotectSecret(migrated.EncryptedClientSecret));
+        Assert.Null(migrated.EncryptedApiKey);
+        if (regenerateWebhookSecret)
+        {
+            var secret = await Page.Locator("#OneShotSecret").InputValueAsync();
+            Assert.Matches("^[0-9a-f]{64}$", secret);
+            Assert.NotEqual(previous.WebhookSecretHashHex, migrated.WebhookSecretHashHex);
+            Assert.Equal(BTCPayServer.Plugins.Depix.Services.Utils.ComputeSecretHash(secret), migrated.WebhookSecretHashHex);
+        }
+        else
+        {
+            Assert.Equal(previous.WebhookSecretHashHex, migrated.WebhookSecretHashHex);
+        }
+        Assert.True(migrated.IsEnabled);
+        Assert.True(await Page.Locator("#IsEnabled").IsCheckedAsync());
+        Assert.Empty(await Page.Locator("#ClientSecret").InputValueAsync());
+    }
+
+    private sealed class StoreMigrationLoginStub : HttpMessageHandler
+    {
+        public List<JObject> Logins { get; } = [];
+
+        protected override async Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Assert.Equal(HttpMethod.Post, request.Method);
+            Assert.Equal("/api/v2/auth/login", request.RequestUri!.AbsolutePath);
+            Assert.Null(request.Headers.Authorization);
+            Logins.Add(JObject.Parse(await request.Content!.ReadAsStringAsync(cancellationToken)));
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = JsonContent.Create(new
+                {
+                    access_token = "fixture-store-access",
+                    refresh_token = "fixture-store-refresh",
+                    expires_in = 120,
+                    refresh_expires_in = 3600,
+                    scope = new[] { "deposit" }
+                })
+            };
+        }
     }
 
     private async Task AssertPixIdentificationFormReady()

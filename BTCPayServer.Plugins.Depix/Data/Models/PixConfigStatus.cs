@@ -3,7 +3,8 @@ namespace BTCPayServer.Plugins.Depix.Data.Models;
 public sealed record PixConfigStatus(
     bool DePixActive,
     bool PixEnabled,
-    bool ApiKeyConfigured)
+    bool CredentialsConfigured,
+    bool RequiresCredentialMigration = false)
 {
-    public bool PixUsable => DePixActive && PixEnabled && ApiKeyConfigured;
+    public bool PixUsable => DePixActive && PixEnabled && CredentialsConfigured;
 }
