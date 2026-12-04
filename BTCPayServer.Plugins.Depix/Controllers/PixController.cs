@@ -184,8 +184,14 @@ public class PixController(
             cfg.EncryptedApiKey = null;
         }
 
-        string? oneShotSecretToDisplay = null;
         var storeHasCredentials = !string.IsNullOrEmpty(cfg.ClientId) && !string.IsNullOrEmpty(cfg.EncryptedClientSecret);
+        if (viewModel.RegenerateWebhookSecret && !storeHasCredentials)
+        {
+            TempData[WellKnownTempData.ErrorMessage] = "Enter Eulen client credentials for this store before regenerating its webhook secret.";
+            return RedirectToAction(nameof(PixSettings), new { walletId });
+        }
+
+        string? oneShotSecretToDisplay = null;
         if (storeHasCredentials)
         {
             var needsInitialSecret = string.IsNullOrEmpty(cfg.WebhookSecretHashHex);

@@ -210,6 +210,7 @@ public class DepixService(
     /// <param name="pixCfg">Pix configuration containing optional split parameters</param>
     /// <param name="useWhitelist">Whether whitelist is enabled from effective config</param>
     /// <param name="ct">Cancellation token</param>
+    /// <param name="sendDepositAsync">Optional sender that checks account cooldown at admission.</param>
     /// <returns>The deposit response containing QR code info</returns>
     /// <exception cref="PaymentMethodUnavailableException">Thrown if request fails</exception>
     public async Task<DepixDepositResponse> RequestDepositAsync(
@@ -221,7 +222,8 @@ public class DepixService(
         string endUserTaxNumber,
         CancellationToken ct,
         string? depixSplitAddressOverride = null,
-        string? splitFeeOverride = null)
+        string? splitFeeOverride = null,
+        Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? sendDepositAsync = null)
     {
         endUserTaxNumber = NormalizeEndUserTaxNumber(endUserTaxNumber);
 
@@ -266,7 +268,9 @@ public class DepixService(
         HttpResponseMessage? response = null;
         try
         {
-            response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
+            response = await (sendDepositAsync is null
+                ? client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token)
+                : sendDepositAsync(request, deadline.Token));
             if (EulenDepositException.FromHeaders(response) is { } headerError)
                 throw headerError;
 

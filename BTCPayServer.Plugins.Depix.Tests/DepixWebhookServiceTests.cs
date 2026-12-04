@@ -481,8 +481,10 @@ public sealed class DepixWebhookServiceTests : IAsyncLifetime
             eulen.Deposits.Select(deposit => deposit.Authorization?.Parameter));
     }
 
-    [Fact(Timeout = TestUtils.TestTimeout)]
-    public async Task ConfigurePromptRechecksPartnerCooldownAfterReservingTheAddress()
+    [Theory(Timeout = TestUtils.TestTimeout)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ConfigurePromptRechecksPartnerCooldownBeforeSendingDeposit(bool duringClientCreation)
     {
         var wallet = new LiquidWalletStub();
         await StartServerAsync(wallet);
@@ -490,11 +492,25 @@ public sealed class DepixWebhookServiceTests : IAsyncLifetime
         var store = await CreatePixStoreAsync(p2pMode: false);
         var auth = _server.PayTester.GetService<EulenClient>();
         await ConfigureLiquidWalletAsync(store, wallet);
-        wallet.BeforeReserving = () =>
+        void DeferForSamePartner()
         {
             Assert.Single(eulen.Logins);
             auth.DeferDeposits("other-client-on-same-partner", FixtureClientSecret, EulenStub.AccessToken, TimeSpan.FromMinutes(1));
-        };
+        }
+        if (duringClientCreation)
+        {
+            var options = _server.PayTester.GetService<IOptionsMonitor<HttpClientFactoryOptions>>();
+            options.Get(EulenClient.HttpClientName).HttpClientActions.Add(_ =>
+            {
+                // Skip the login client and register the wait during creation of the deposit client.
+                if (eulen.Logins.Count > 0)
+                    DeferForSamePartner();
+            });
+        }
+        else
+        {
+            wallet.BeforeReserving = DeferForSamePartner;
+        }
         var handler = _server.PayTester.GetService<PaymentMethodHandlerDictionary>()[PixPmid];
         var config = store.GetPaymentMethodConfig(PixPmid);
         Assert.NotNull(config);

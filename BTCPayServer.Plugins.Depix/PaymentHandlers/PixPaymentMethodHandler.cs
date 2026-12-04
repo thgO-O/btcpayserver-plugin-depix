@@ -132,7 +132,8 @@ public class PixPaymentMethodHandler(
                 endUserTaxNumber,
                 CancellationToken.None,
                 depixSplitAddress,
-                p2PCommissionPercent);
+                p2PCommissionPercent,
+                sendDepositAsync: (request, ct) => eulenClient.SendDepositAsync(client, clientId, clientSecret, request, ct));
 
             depixService.ApplyPromptDetails(context, deposit, address, amountInCents, p2PMode, depixSplitAddress, p2PCommissionPercent);
         }

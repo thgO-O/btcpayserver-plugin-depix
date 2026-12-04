@@ -102,13 +102,22 @@ public class EulenClientTests
     public async Task InvalidGrantUsesFreshLoginInsteadOfRetryingTheRefreshToken()
     {
         using var server = new EulenStub();
-        server.Enqueue(Tokens("first-access", "first-refresh"));
-        server.Enqueue(new HttpResponseMessage(HttpStatusCode.Unauthorized)
-        {
-            Content = JsonContent.Create(new { error = "invalid_grant" })
-        });
-        server.Enqueue(Tokens("second-access", "second-refresh"));
         var clock = new TestTimeProvider();
+        server.Enqueue(Tokens("first-access", "first-refresh"));
+        server.Enqueue(_ =>
+        {
+            clock.Advance(TimeSpan.FromSeconds(10));
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.Unauthorized)
+            {
+                Content = JsonContent.Create(new { error = "invalid_grant" })
+            });
+        });
+        server.Enqueue(_ =>
+        {
+            clock.Advance(TimeSpan.FromSeconds(5));
+            return Task.FromResult(Tokens("second-access", "second-refresh"));
+        });
+        server.Enqueue(Tokens("third-access", "third-refresh"));
         using var eulen = new EulenClient(server, clock);
 
         Assert.Equal("first-access", await GetTokenAsync(eulen));
@@ -116,6 +125,16 @@ public class EulenClientTests
         Assert.Equal("second-access", await GetTokenAsync(eulen));
         Assert.Equal(new[] { "/api/v2/auth/login", "/api/v2/auth/refresh", "/api/v2/auth/login" },
             server.Requests.Select(request => request.Path));
+
+        // The replacement login started at second 130 and its renewal begins at second 220.
+        clock.Advance(TimeSpan.FromSeconds(84));
+        Assert.Equal("second-access", await GetTokenAsync(eulen));
+        Assert.Equal(3, server.Requests.Count);
+        clock.Advance(TimeSpan.FromSeconds(1));
+        Assert.Equal("third-access", await GetTokenAsync(eulen));
+        var renewal = server.Requests.Last();
+        Assert.Equal("/api/v2/auth/refresh", renewal.Path);
+        Assert.Equal("second-refresh", renewal.Body.GetProperty("refresh_token").GetString());
     }
 
     [Fact]
@@ -277,17 +296,22 @@ public class EulenClientTests
     public async Task RefreshRateLimitKeepsTheAccessTokenUntilItsActualExpiry()
     {
         using var server = new EulenStub();
-        server.Enqueue(Tokens("first-access", "first-refresh"));
+        var clock = new TestTimeProvider();
+        server.Enqueue(_ =>
+        {
+            clock.Advance(TimeSpan.FromSeconds(5));
+            return Task.FromResult(Tokens("first-access", "first-refresh"));
+        });
         var limited = new HttpResponseMessage(HttpStatusCode.TooManyRequests);
         limited.Headers.RetryAfter = new RetryConditionHeaderValue(TimeSpan.FromSeconds(45));
         server.Enqueue(limited);
         server.Enqueue(Tokens("rotated-access", "rotated-refresh"));
-        var clock = new TestTimeProvider();
         using var eulen = new EulenClient(server, clock);
 
         Assert.Equal("first-access", await GetTokenAsync(eulen));
-        clock.Advance(TimeSpan.FromSeconds(90));
+        clock.Advance(TimeSpan.FromSeconds(85));
         Assert.Equal("first-access", await GetTokenAsync(eulen));
+        Assert.Equal(2, server.Requests.Count);
         clock.Advance(TimeSpan.FromSeconds(29));
         Assert.Equal("first-access", await GetTokenAsync(eulen));
         clock.Advance(TimeSpan.FromSeconds(1));
@@ -301,6 +325,29 @@ public class EulenClientTests
         Assert.Equal(3, requests.Length);
         Assert.Equal("/api/v2/auth/refresh", requests[2].Path);
         Assert.Equal("first-refresh", requests[2].Body.GetProperty("refresh_token").GetString());
+    }
+
+    [Fact]
+    public async Task RefreshResponseThatArrivesAtExpiryRequiresAFreshLogin()
+    {
+        using var server = new EulenStub();
+        var clock = new TestTimeProvider();
+        server.Enqueue(Tokens("first-access", "first-refresh"));
+        server.Enqueue(_ =>
+        {
+            clock.Advance(TimeSpan.FromSeconds(5));
+            return Task.FromResult(Tokens("expired-access", "rotated-refresh", expiresIn: 5));
+        });
+        server.Enqueue(Tokens("replacement-access", "replacement-refresh"));
+        using var eulen = new EulenClient(server, clock);
+
+        Assert.Equal("first-access", await GetTokenAsync(eulen));
+        clock.Advance(TimeSpan.FromSeconds(90));
+        var error = await Assert.ThrowsAsync<PaymentMethodUnavailableException>(() => GetTokenAsync(eulen));
+        Assert.Contains("too late to use", error.Message);
+        Assert.Equal("replacement-access", await GetTokenAsync(eulen));
+        Assert.Equal(new[] { "/api/v2/auth/login", "/api/v2/auth/refresh", "/api/v2/auth/login" },
+            server.Requests.Select(request => request.Path));
     }
 
     [Theory]
@@ -482,13 +529,13 @@ public class EulenClientTests
     private static string PartnerToken(string partnerId, string tokenId) =>
         $"e30.{Base64Url.EncodeToString(JsonSerializer.SerializeToUtf8Bytes(new { sub = partnerId, jti = tokenId }))}.fixture";
 
-    private static HttpResponseMessage Tokens(string access, string refresh, string scope = "deposit") =>
+    private static HttpResponseMessage Tokens(string access, string refresh, string scope = "deposit", int expiresIn = 120) =>
         new(HttpStatusCode.OK)
         {
             Content = JsonContent.Create(new
             {
                 access_token = access,
-                expires_in = 120,
+                expires_in = expiresIn,
                 refresh_token = refresh,
                 refresh_expires_in = 600,
                 scope = new[] { scope }

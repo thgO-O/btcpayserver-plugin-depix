@@ -40,14 +40,27 @@ public sealed class EulenClient(IHttpClientFactory clientFactory, TimeProvider? 
         return client;
     }
 
+    internal Task<HttpResponseMessage> SendDepositAsync(
+        HttpClient client, string clientId, string clientSecret, HttpRequestMessage request, CancellationToken ct)
+    {
+        var key = DepositCooldownKey(CredentialKey(clientId, clientSecret),
+            ReadPartnerId(client.DefaultRequestHeaders.Authorization?.Parameter));
+        lock (_cacheLock)
+        {
+            CheckDepositCooldown(key);
+            // Share admission with DeferDeposits and release the lock before awaiting HTTP.
+            return client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
+        }
+    }
+
     private async Task<AccessToken> GetDepositTokenAsync(string clientId, string clientSecret, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         var credentialKey = CredentialKey(clientId, clientSecret);
         _cache.TryGetValue(credentialKey, out Session? cached);
-        CheckDepositCooldown(credentialKey, cached is null ? null : Volatile.Read(ref cached.AccessToken)?.PartnerId);
+        CheckDepositCooldown(DepositCooldownKey(credentialKey, cached is null ? null : Volatile.Read(ref cached.AccessToken)?.PartnerId));
         var token = await GetAccessTokenAsync(credentialKey, clientId, clientSecret, ct);
-        CheckDepositCooldown(credentialKey, token.PartnerId);
+        CheckDepositCooldown(DepositCooldownKey(credentialKey, token.PartnerId));
         return token;
     }
 
@@ -157,9 +170,9 @@ public sealed class EulenClient(IHttpClientFactory clientFactory, TimeProvider? 
     private static string DepositCooldownKey(string credentialKey, string? partnerId) =>
         partnerId is null ? $"deposit:credential:{credentialKey}" : $"deposit:partner:{partnerId}";
 
-    private void CheckDepositCooldown(string credentialKey, string? partnerId)
+    private void CheckDepositCooldown(string key)
     {
-        if (!_cache.TryGetValue(DepositCooldownKey(credentialKey, partnerId), out DateTimeOffset deadline))
+        if (!_cache.TryGetValue(key, out DateTimeOffset deadline))
             return;
 
         var remaining = deadline - _timeProvider.GetUtcNow();
@@ -201,11 +214,11 @@ public sealed class EulenClient(IHttpClientFactory clientFactory, TimeProvider? 
                 session.RefreshToken = null;
 
             using var client = clientFactory.CreateClient(HttpClientName);
-            var tokens = await RequestTokensAsync(client, session, clientId, clientSecret, refreshToken, ct);
-            if (tokens is null)
-                tokens = await RequestTokensAsync(client, session, clientId, clientSecret, null, ct);
+            var (tokens, requestedAt) = await RequestTokensAsync(client, session, clientId, clientSecret, refreshToken, ct)
+                ?? await RequestTokensAsync(client, session, clientId, clientSecret, null, ct)
+                ?? throw new PaymentMethodUnavailableException("Eulen returned an invalid authentication response.");
 
-            if (tokens is null || string.IsNullOrWhiteSpace(tokens.AccessToken) || string.IsNullOrWhiteSpace(tokens.RefreshToken) ||
+            if (string.IsNullOrWhiteSpace(tokens.AccessToken) || string.IsNullOrWhiteSpace(tokens.RefreshToken) ||
                 tokens.ExpiresIn <= 0 || tokens.RefreshExpiresIn <= 0 ||
                 tokens.AccessToken.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not ('.' or '-' or '_')))
             {
@@ -215,12 +228,18 @@ public sealed class EulenClient(IHttpClientFactory clientFactory, TimeProvider? 
             if (tokens.Scope is null || !Array.Exists(tokens.Scope, scope => scope == "deposit"))
                 throw new PaymentMethodUnavailableException("The Eulen credential needs the deposit scope to accept Pix.");
 
-            now = _timeProvider.GetUtcNow();
+            var expiresAt = requestedAt.AddSeconds(tokens.ExpiresIn);
+            if (_timeProvider.GetUtcNow() >= expiresAt)
+                throw new PaymentMethodUnavailableException("Eulen returned an access token too late to use safely.");
+
             var renewInSeconds = tokens.ExpiresIn - Math.Min(30, tokens.ExpiresIn / 2.0);
-            var access = new AccessToken(tokens.AccessToken, now.AddSeconds(renewInSeconds), now.AddSeconds(tokens.ExpiresIn));
+            var access = new AccessToken(
+                tokens.AccessToken,
+                requestedAt.AddSeconds(renewInSeconds),
+                expiresAt);
             Volatile.Write(ref session.AccessToken, access);
             session.RefreshToken = tokens.RefreshToken;
-            session.RefreshExpiresAt = now.AddSeconds(tokens.RefreshExpiresIn);
+            session.RefreshExpiresAt = requestedAt.AddSeconds(tokens.RefreshExpiresIn);
             CacheValidatedSession(credentialKey, session);
             return access;
         }
@@ -243,8 +262,8 @@ public sealed class EulenClient(IHttpClientFactory clientFactory, TimeProvider? 
         }
     }
 
-    private async Task<TokenResponse?> RequestTokensAsync(HttpClient client, Session session, string clientId,
-        string clientSecret, string? refreshToken, CancellationToken ct)
+    private async Task<(TokenResponse Tokens, DateTimeOffset RequestedAt)?> RequestTokensAsync(
+        HttpClient client, Session session, string clientId, string clientSecret, string? refreshToken, CancellationToken ct)
     {
         try
         {
@@ -252,6 +271,8 @@ public sealed class EulenClient(IHttpClientFactory clientFactory, TimeProvider? 
             using var content = refreshToken is null
                 ? JsonContent.Create(new { client_id = clientId, client_secret = clientSecret })
                 : JsonContent.Create(new { refresh_token = refreshToken });
+            // Count the reported lifetimes without adding the time spent in transit.
+            var requestedAt = _timeProvider.GetUtcNow();
             using var response = await client.PostAsync(path, content, ct);
 
             if (response.StatusCode == HttpStatusCode.Unauthorized && refreshToken is not null)
@@ -286,8 +307,9 @@ public sealed class EulenClient(IHttpClientFactory clientFactory, TimeProvider? 
             }
 
             await using var body = await response.Content.ReadAsStreamAsync(ct);
-            return await JsonSerializer.DeserializeAsync<TokenResponse>(body, cancellationToken: ct)
+            var tokens = await JsonSerializer.DeserializeAsync<TokenResponse>(body, cancellationToken: ct)
                 ?? throw new PaymentMethodUnavailableException("Eulen returned an invalid authentication response.");
+            return (tokens, requestedAt);
         }
         catch (HttpRequestException)
         {
