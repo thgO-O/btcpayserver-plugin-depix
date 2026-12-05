@@ -14,7 +14,7 @@ Accept **Pix** payments in your BTCPay Server store and receive funds in **DePix
 
 ## Requirements
 
-* BTCPay Server 2.x
+* BTCPay Server 2.4.7 or later
 * An Eulen partner account with **client credentials** scoped to `deposit`. Request partner access at [depix.info](https://www.depix.info/#partners).
 
 ## Quick Start

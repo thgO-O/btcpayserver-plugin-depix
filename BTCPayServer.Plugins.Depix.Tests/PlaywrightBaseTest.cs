@@ -11,7 +11,6 @@ using BTCPayServer.Tests;
 using Microsoft.Playwright;
 using Newtonsoft.Json.Linq;
 using Xunit;
-using Xunit.Abstractions;
 
 namespace BTCPayServer.Plugins.Depix.Tests;
 
@@ -34,7 +33,7 @@ public abstract class PlaywrightBaseTest : IAsyncLifetime
     protected IPage Page => Tester.Page;
     protected ServerTester Server => Tester.Server;
 
-    public virtual async Task InitializeAsync()
+    public virtual async ValueTask InitializeAsync()
     {
         var serverTester = _unitTestBase.CreateServerTester(scope: CreateScopePath(), newDb: true);
         serverTester.PayTester.LoadPluginsInDefaultAssemblyContext = false;
@@ -45,7 +44,7 @@ public abstract class PlaywrightBaseTest : IAsyncLifetime
         await Tester.StartAsync();
     }
 
-    public virtual async Task DisposeAsync()
+    public virtual async ValueTask DisposeAsync()
     {
         if (Tester is not null)
             await Tester.DisposeAsync();
