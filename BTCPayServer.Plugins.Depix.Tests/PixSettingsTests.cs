@@ -2,12 +2,18 @@ using System.Net;
 using System.Net.Http.Json;
 using BTCPayServer.Abstractions.Form;
 using BTCPayServer.Abstractions.Models;
+using BTCPayServer.Client;
 using BTCPayServer.Data;
 using BTCPayServer.Forms;
 using BTCPayServer.Plugins.Depix.Services;
 using BTCPayServer.Plugins.PointOfSale;
+using BTCPayServer.Plugins.Wallets;
+using BTCPayServer.Services;
 using BTCPayServer.Services.Apps;
+using BTCPayServer.Services.Stores;
 using BTCPayServer.Tests;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Http;
 using Microsoft.Extensions.Options;
 using Microsoft.Playwright;
@@ -26,15 +32,33 @@ public class PixSettingsTests : PlaywrightBaseTest
 
     [Fact(Timeout = TestUtils.TestTimeout)]
     [Trait("Category", "PlaywrightUITest")]
-    public async Task CanOpenPixSettingsFromWalletNavigation()
+    public async Task PixWalletNavigationRespectsStoreSettingsPermission()
     {
-        await InitializeStoreOwnerAsync();
-        await Tester.GenerateWallet();
-        await Tester.GoToUrl($"/wallets/{Tester.WalletId}");
+        await InitializeAdminAsync();
+        await using var ownerPage = await Tester.SwitchPage();
+        await Tester.GoToRegister();
+        var ownerEmail = await Tester.RegisterNewUser();
+        var (_, storeId) = await Tester.CreateNewStore();
+
+        using var services = Server.PayTester.ServiceProvider.CreateScope();
+        var userManager = services.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
+        var storeRepository = services.ServiceProvider.GetRequiredService<StoreRepository>();
+        var permissions = services.ServiceProvider.GetRequiredService<PermissionService>();
+        var owner = await userManager.FindByEmailAsync(ownerEmail);
+        Assert.NotNull(owner);
+        Assert.False(await userManager.IsInRoleAsync(owner, Roles.ServerAdmin));
+        var ownerStore = await storeRepository.FindStore(storeId, owner.Id);
+        Assert.NotNull(ownerStore);
+        Assert.True(ownerStore.HasPolicy(owner.Id, Policies.CanModifyStoreSettings, permissions));
+
+        await Tester.AddDerivationScheme();
+        var walletPath = $"/wallets/{new WalletId(storeId, "BTC")}";
+        await Tester.GoToUrl(walletPath);
+        await Assertions.Expect(Page.Locator("#WalletTransactions")).ToBeVisibleAsync();
 
         var walletsNav = Page.Locator("#Nav-Wallets");
         var pixLink = walletsNav.Locator("a").Filter(new() { Has = Page.GetByText("Pix", new() { Exact = true }) });
-        var transactionsPath = $"/stores/{Tester.StoreId}/pix/transactions";
+        var transactionsPath = $"/stores/{storeId}/pix/transactions";
         await Assertions.Expect(pixLink).ToHaveAttributeAsync("href", transactionsPath);
         await pixLink.ClickAsync();
         Assert.Contains(transactionsPath, Page.Url);
@@ -46,7 +70,27 @@ public class PixSettingsTests : PlaywrightBaseTest
         Assert.Equal("password", await Page.Locator("#ClientSecret").GetAttributeAsync("type"));
         await Page.GetByText("DePix is not configured.", new() { Exact = false }).WaitForAsync();
 
-        Assert.Contains($"/stores/{Tester.StoreId}/pix/settings", Page.Url);
+        Assert.Contains($"/stores/{storeId}/pix/settings", Page.Url);
+
+        await using var viewerPage = await Tester.SwitchPage();
+        await Tester.GoToRegister();
+        var viewerEmail = await Tester.RegisterNewUser();
+        var viewer = await userManager.FindByEmailAsync(viewerEmail);
+        Assert.NotNull(viewer);
+        Assert.False(await userManager.IsInRoleAsync(viewer, Roles.ServerAdmin));
+        var viewerRole = new StoreRoleId(storeId, "Wallet viewer");
+        await storeRepository.AddOrUpdateStoreRole(viewerRole, [WalletPolicies.CanViewWallet]);
+        await storeRepository.AddOrUpdateStoreUser(storeId, viewer.Id, viewerRole);
+        var viewerStore = await storeRepository.FindStore(storeId, viewer.Id);
+        Assert.NotNull(viewerStore);
+        Assert.True(viewerStore.HasPolicy(viewer.Id, WalletPolicies.CanViewWallet, permissions));
+        Assert.False(viewerStore.HasPolicy(viewer.Id, Policies.CanModifyStoreSettings, permissions));
+
+        await Tester.GoToUrl(walletPath);
+        await Assertions.Expect(Page.Locator("#WalletTransactions")).ToBeVisibleAsync();
+        var viewerWalletsNav = Page.Locator("#Nav-Wallets");
+        await Assertions.Expect(viewerWalletsNav).ToBeVisibleAsync();
+        await Assertions.Expect(viewerWalletsNav.GetByText("Pix", new() { Exact = true })).ToHaveCountAsync(0);
     }
 
     [Fact(Timeout = TestUtils.TestTimeout)]

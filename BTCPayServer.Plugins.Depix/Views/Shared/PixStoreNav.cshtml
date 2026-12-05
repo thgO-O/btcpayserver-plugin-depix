@@ -1,11 +1,14 @@
 @using BTCPayServer.Abstractions.Contracts
 @using BTCPayServer.Abstractions.Extensions
+@using BTCPayServer.Client
 @using BTCPayServer.Data
 @using BTCPayServer.Plugins.Depix
 @using BTCPayServer.Plugins.Depix.Services
+@using Microsoft.AspNetCore.Authorization
 @using Microsoft.AspNetCore.Identity
 
 @inject SignInManager<ApplicationUser> SignInManager
+@inject IAuthorizationService AuthorizationService
 @inject IScopeProvider ScopeProvider
 @inject DepixService DepixService
 @{
@@ -19,7 +22,8 @@
     var pixSettingsActive = ViewData.ActivePageClass("PixSettings", category);
 }
 
-@if (SignInManager.IsSignedIn(User) && !string.IsNullOrEmpty(storeId))
+@if (SignInManager.IsSignedIn(User) && !string.IsNullOrEmpty(storeId) &&
+     (await AuthorizationService.AuthorizeAsync(User, storeId, Policies.CanModifyStoreSettings)).Succeeded)
 {
     var isEnabled = await DepixService.IsPixEnabled(storeId);
 
