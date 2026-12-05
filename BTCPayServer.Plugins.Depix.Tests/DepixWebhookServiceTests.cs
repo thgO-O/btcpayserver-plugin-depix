@@ -33,7 +33,6 @@ using Microsoft.Extensions.Options;
 using NBitcoin;
 using Newtonsoft.Json.Linq;
 using Xunit;
-using Xunit.Abstractions;
 using StoreData = BTCPayServer.Data.StoreData;
 
 namespace BTCPayServer.Plugins.Depix.Tests;
@@ -56,7 +55,7 @@ public sealed class DepixWebhookServiceTests : IAsyncLifetime
         _unitTestBase = new UnitTestBase(output);
     }
 
-    public Task InitializeAsync() => Task.CompletedTask;
+    public ValueTask InitializeAsync() => ValueTask.CompletedTask;
 
     private async Task StartServerAsync(LiquidWalletStub? wallet = null)
     {
@@ -90,11 +89,12 @@ public sealed class DepixWebhookServiceTests : IAsyncLifetime
         await _server.StartAsync();
     }
 
-    public async Task DisposeAsync()
+    public async ValueTask DisposeAsync()
     {
         try
         {
-            _server?.Dispose();
+            if (_server is not null)
+                await _server.DisposeAsync();
         }
         finally
         {
@@ -286,7 +286,8 @@ public sealed class DepixWebhookServiceTests : IAsyncLifetime
             invoice,
             new InvoiceLogs(),
             handlers,
-            invoicePaymentMethodFilter: null));
+            invoicePaymentMethodFilter: null,
+            invoiceRepository));
 
         _server.PayTester.GetService<EventAggregator>().Publish(new InvoiceEvent(invoice, InvoiceEvent.Created));
 
@@ -343,7 +344,8 @@ public sealed class DepixWebhookServiceTests : IAsyncLifetime
             config,
             handler,
             invoice,
-            new InvoiceLogs());
+            new InvoiceLogs(),
+            _server.PayTester.InvoiceRepository);
         await context.BeforeFetchingRates();
 
         var ex = await Assert.ThrowsAsync<PaymentMethodUnavailableException>(() => handler.ConfigurePrompt(context));
@@ -515,7 +517,7 @@ public sealed class DepixWebhookServiceTests : IAsyncLifetime
         var config = store.GetPaymentMethodConfig(PixPmid);
         Assert.NotNull(config);
         var context = new PaymentMethodContext(store, store.GetStoreBlob(), config,
-            handler, CreateInvoiceForPromptTest(store.Id), new InvoiceLogs());
+            handler, CreateInvoiceForPromptTest(store.Id), new InvoiceLogs(), _server.PayTester.InvoiceRepository);
         await context.BeforeFetchingRates();
 
         var error = await Assert.ThrowsAsync<PaymentMethodUnavailableException>(() => handler.ConfigurePrompt(context));
@@ -609,9 +611,10 @@ public sealed class DepixWebhookServiceTests : IAsyncLifetime
         if (buyerAddress is not null)
             invoice.Metadata.AdditionalData["depixAddress"] = buyerAddress;
         invoice.SetPaymentPrompt(PixPmid, new PaymentPrompt { Currency = "BRL", Divisibility = 2, Inactive = true });
-        await _server.PayTester.InvoiceRepository.CreateInvoiceAsync(new InvoiceCreationContext(
+        var invoiceRepository = _server.PayTester.InvoiceRepository;
+        await invoiceRepository.CreateInvoiceAsync(new InvoiceCreationContext(
             store, store.GetStoreBlob(), invoice, new InvoiceLogs(),
-            _server.PayTester.GetService<PaymentMethodHandlerDictionary>(), invoicePaymentMethodFilter: null));
+            _server.PayTester.GetService<PaymentMethodHandlerDictionary>(), invoicePaymentMethodFilter: null, invoiceRepository));
         return invoice;
     }
 
@@ -722,7 +725,8 @@ public sealed class DepixWebhookServiceTests : IAsyncLifetime
             invoice,
             new InvoiceLogs(),
             handlers,
-            invoicePaymentMethodFilter: null));
+            invoicePaymentMethodFilter: null,
+            invoiceRepository));
 
         return invoice;
     }

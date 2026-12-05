@@ -63,7 +63,8 @@ public class PixPaymentMethodHandlerTests
             new JObject(),
             handler,
             invoice,
-            new InvoiceLogs());
+            new InvoiceLogs(),
+            invoiceRepository: null!);
         var service = new DepixService(null!, null!, null!, null!, null!, null!, null!, null!, null!);
 
         service.ApplyPromptDetails(
@@ -97,7 +98,8 @@ public class PixPaymentMethodHandlerTests
             new JObject(),
             handler,
             invoice,
-            new InvoiceLogs());
+            new InvoiceLogs(),
+            invoiceRepository: null!);
         var service = new DepixService(null!, null!, null!, null!, null!, null!, null!, null!, null!);
 
         service.ApplyPromptDetails(
@@ -134,7 +136,8 @@ public class PixPaymentMethodHandlerTests
             new JObject(),
             handler,
             invoice,
-            new InvoiceLogs());
+            new InvoiceLogs(),
+            invoiceRepository: null!);
         var service = new DepixService(null!, null!, null!, null!, null!, null!, null!, null!, null!);
 
         service.ApplyPromptDetails(

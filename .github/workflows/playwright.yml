@@ -42,7 +42,7 @@ jobs:
         run: dotnet build BTCPayServer.Plugins.Depix.Tests/BTCPayServer.Plugins.Depix.Tests.csproj -c Debug --no-restore --no-dependencies -maxcpucount:1
 
       - name: Run offline DePix tests
-        run: dotnet test BTCPayServer.Plugins.Depix.Tests/BTCPayServer.Plugins.Depix.Tests.csproj -c Debug --no-build --filter "Category!=PlaywrightUITest&Category!=Regtest"
+        run: dotnet test --project BTCPayServer.Plugins.Depix.Tests/BTCPayServer.Plugins.Depix.Tests.csproj -c Debug --no-build --minimum-expected-tests 1 --filter "Category!=PlaywrightUITest&Category!=Regtest"
 
       - name: Get Playwright version
         id: playwright-version
@@ -69,7 +69,7 @@ jobs:
         run: docker compose -f submodules/btcpayserver/BTCPayServer.Tests/docker-compose.yml up -d dev --build
 
       - name: Run DePix regtest and Playwright tests
-        run: dotnet test BTCPayServer.Plugins.Depix.Tests/BTCPayServer.Plugins.Depix.Tests.csproj -c Debug --no-build --filter "Category=PlaywrightUITest|Category=Regtest"
+        run: dotnet test --project BTCPayServer.Plugins.Depix.Tests/BTCPayServer.Plugins.Depix.Tests.csproj -c Debug --no-build --minimum-expected-tests 1 --filter "Category=PlaywrightUITest|Category=Regtest"
 
       - name: Cleanup Docker
         if: always()

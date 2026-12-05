@@ -9,7 +9,6 @@ using BTCPayServer.Tests;
 using Microsoft.Playwright;
 using Newtonsoft.Json.Linq;
 using Xunit;
-using Xunit.Abstractions;
 
 namespace BTCPayServer.Plugins.Depix.Tests;
 
@@ -121,7 +120,8 @@ public class PixCheckoutTests : PlaywrightBaseTest
             }, handlers[PixPmid].Serializer)
         });
         await repository.CreateInvoiceAsync(new InvoiceCreationContext(
-            store, store.GetStoreBlob(), invoice, new InvoiceLogs(), handlers, invoicePaymentMethodFilter: null));
+            store, store.GetStoreBlob(), invoice, new InvoiceLogs(), handlers,
+            invoicePaymentMethodFilter: null, invoiceRepository: repository));
 
         return invoice.Id;
     }

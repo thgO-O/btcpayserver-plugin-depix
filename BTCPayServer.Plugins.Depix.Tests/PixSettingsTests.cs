@@ -13,7 +13,6 @@ using Microsoft.Extensions.Options;
 using Microsoft.Playwright;
 using Newtonsoft.Json.Linq;
 using Xunit;
-using Xunit.Abstractions;
 
 namespace BTCPayServer.Plugins.Depix.Tests;
 
@@ -27,10 +26,20 @@ public class PixSettingsTests : PlaywrightBaseTest
 
     [Fact(Timeout = TestUtils.TestTimeout)]
     [Trait("Category", "PlaywrightUITest")]
-    public async Task CanOpenPixSettingsWhenPluginLoaded()
+    public async Task CanOpenPixSettingsFromWalletNavigation()
     {
         await InitializeStoreOwnerAsync();
-        await GoToPixSettingsAsync();
+        await Tester.GenerateWallet();
+        await Tester.GoToUrl($"/wallets/{Tester.WalletId}");
+
+        var walletsNav = Page.Locator("#Nav-Wallets");
+        var pixLink = walletsNav.Locator("a").Filter(new() { Has = Page.GetByText("Pix", new() { Exact = true }) });
+        var transactionsPath = $"/stores/{Tester.StoreId}/pix/transactions";
+        await Assertions.Expect(pixLink).ToHaveAttributeAsync("href", transactionsPath);
+        await pixLink.ClickAsync();
+        Assert.Contains(transactionsPath, Page.Url);
+
+        await walletsNav.GetByRole(AriaRole.Link, new() { Name = "Settings", Exact = true }).ClickAsync();
 
         await Page.GetByRole(AriaRole.Heading, new() { Name = "Pix Settings" }).WaitForAsync();
         await Page.Locator("#ClientId").WaitForAsync();
