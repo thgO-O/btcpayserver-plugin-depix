@@ -8,10 +8,16 @@ using BTCPayServer.Data;
 using BTCPayServer.Payments;
 using BTCPayServer.Payments.Bitcoin;
 using BTCPayServer.Plugins.Altcoins;
+using BTCPayServer.Plugins.Depix.Data.Models;
 using BTCPayServer.Plugins.Depix.Errors;
 using BTCPayServer.Plugins.Depix.Services;
+using BTCPayServer.Plugins.PointOfSale.Controllers;
+using BTCPayServer.Services.Apps;
+using BTCPayServer.Services.Invoices;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc.Controllers;
 using Newtonsoft.Json;
+using Newtonsoft.Json.Converters;
 using Newtonsoft.Json.Linq;
 using JsonSerializer = Newtonsoft.Json.JsonSerializer;
 
@@ -57,6 +63,11 @@ public class PixPaymentMethodHandler(
         context.Prompt.PaymentMethodFee = effectiveConfig.CredentialsConfigured && effectiveConfig.PassFeeToCustomer
             ? 1.00m
             : 0.00m;
+
+        // Validate open amounts and persist identification prompts during creation even in lazy mode.
+        if (context.Prompt.Inactive &&
+            (context.InvoiceEntity.IsUnsetTopUp() || CanCollectIdentificationAtCheckout(context.InvoiceEntity)))
+            context.Prompt.Inactive = false;
     }
 
     /// <summary>
@@ -64,8 +75,20 @@ public class PixPaymentMethodHandler(
     /// </summary>
     /// <param name="context">The payment method context</param>
     /// <exception cref="PaymentMethodUnavailableException">Thrown if configuration is missing or invalid</exception>
-    public async Task ConfigurePrompt(PaymentMethodContext context)
+    public Task ConfigurePrompt(PaymentMethodContext context) => ConfigurePromptAsync(context, null);
+
+    internal Task<bool> TryConfigureIdentifiedPromptAsync(
+        PaymentMethodContext context, string payerTaxNumber, Func<decimal, Task<bool>> canDispatchDeposit,
+        Action<bool> setDepositMayExist) =>
+        ConfigurePromptAsync(context, payerTaxNumber, canDispatchDeposit, setDepositMayExist);
+
+    private async Task<bool> ConfigurePromptAsync(
+        PaymentMethodContext context, string? payerTaxNumber, Func<decimal, Task<bool>>? canDispatchDeposit = null,
+        Action<bool>? setDepositMayExist = null)
     {
+        if (context.InvoiceEntity.IsUnsetTopUp())
+            throw new PaymentMethodUnavailableException("Pix requires a fixed invoice amount.");
+
         var store = context.Store;
         if (ParsePaymentMethodConfig(store.GetPaymentMethodConfigs()[PaymentMethodId]) is not PixPaymentMethodConfig pixCfg)
             throw new PaymentMethodUnavailableException("DePix payment method not configured");
@@ -81,14 +104,22 @@ public class PixPaymentMethodHandler(
         if (string.IsNullOrWhiteSpace(clientSecret))
             throw new PaymentMethodUnavailableException("The stored Eulen client secret could not be read. Enter it again in Pix settings.");
 
-        var amountInCents = (int)Math.Round(context.Prompt.Calculate().Due * 100m, MidpointRounding.AwayFromZero);
-
         var metadata = context.InvoiceEntity.Metadata?.AdditionalData;
-        var formValues = TryParseFormResponse(GetCurrentFormResponse());
-        var endUserTaxNumber = ResolvePayerTaxNumber(metadata, formValues);
+        var formValues = payerTaxNumber is null ? TryParseFormResponse(GetCurrentFormResponse()) : null;
+        if (payerTaxNumber is null && CanCollectIdentificationAtCheckout(context.InvoiceEntity, formValues))
+        {
+            context.Prompt.Details = JToken.FromObject(new DePixPaymentMethodDetails
+            {
+                CheckoutState = PixCheckoutState.PayerIdentificationRequired
+            }, Serializer);
+            return true;
+        }
 
+        var endUserTaxNumber = payerTaxNumber ?? ResolvePayerTaxNumber(metadata, formValues);
+        var amountDue = context.Prompt.Calculate().Due;
+        var amountInCents = (int)Math.Round(amountDue * 100m, MidpointRounding.AwayFromZero);
         string? p2PDestinationAddress = null;
-        var p2PMode = pixCfg.P2PMode && TryGetP2PDestinationAddress(
+        var p2PMode = payerTaxNumber is null && pixCfg.P2PMode && TryGetP2PDestinationAddress(
             metadata,
             metadata?.ContainsKey(P2PDepixAddressMetadataKey) is true ? null : formValues,
             out p2PDestinationAddress);
@@ -119,36 +150,81 @@ public class PixPaymentMethodHandler(
         {
             throw new PaymentMethodUnavailableException(ex.Message);
         }
-
-        using var client = await eulenClient.CreateDepositClientAsync(clientId, clientSecret, CancellationToken.None);
-        try
+        Action? onDepositDispatch = setDepositMayExist is null ? null : () => setDepositMayExist(true);
+        var retrying = false;
+        DepixDepositResponse deposit;
+        while (true)
         {
-            var deposit = await depixService.RequestDepositAsync(
-                client,
-                amountInCents,
-                address,
-                pixCfg,
-                effectiveConfig.UseWhitelist,
-                endUserTaxNumber,
-                CancellationToken.None,
-                depixSplitAddress,
-                p2PCommissionPercent,
-                sendDepositAsync: (request, ct) => eulenClient.SendDepositAsync(client, clientId, clientSecret, request, ct));
+            using var client = await eulenClient.CreateDepositClientAsync(clientId, clientSecret, CancellationToken.None);
+            if (canDispatchDeposit is not null && !await canDispatchDeposit(amountDue))
+                return false;
 
-            depixService.ApplyPromptDetails(context, deposit, address, amountInCents, p2PMode, depixSplitAddress, p2PCommissionPercent);
+            try
+            {
+                deposit = await depixService.RequestDepositAsync(
+                    client,
+                    amountInCents,
+                    address,
+                    pixCfg,
+                    effectiveConfig.UseWhitelist,
+                    endUserTaxNumber,
+                    CancellationToken.None,
+                    depixSplitAddress,
+                    p2PCommissionPercent,
+                    sendDepositAsync: (request, ct) =>
+                        eulenClient.SendDepositAsync(client, clientId, clientSecret, request, ct, onDepositDispatch));
+                break;
+            }
+            catch (EulenDepositException ex)
+            {
+                var accessToken = client.DefaultRequestHeaders.Authorization?.Parameter;
+                if (ex.StatusCode == HttpStatusCode.Unauthorized && !ex.OutcomeUnconfirmed && accessToken is not null)
+                {
+                    eulenClient.InvalidateAccessToken(clientId, clientSecret, accessToken);
+                    if (!retrying && canDispatchDeposit is not null)
+                    {
+                        retrying = true;
+                        // The confirmed 401 leaves no deposit to reconcile while the token is renewed.
+                        setDepositMayExist?.Invoke(false);
+                        continue;
+                    }
+                }
+
+                if (ex.RetryAfter is { } retryAfter)
+                    eulenClient.DeferDeposits(clientId, clientSecret, accessToken, retryAfter);
+
+                throw;
+            }
         }
-        catch (EulenDepositException ex)
-        {
-            var accessToken = client.DefaultRequestHeaders.Authorization?.Parameter;
-            if (ex.StatusCode == HttpStatusCode.Unauthorized && accessToken is not null)
-                eulenClient.InvalidateAccessToken(clientId, clientSecret, accessToken);
 
-            if (ex.RetryAfter is { } retryAfter)
-                eulenClient.DeferDeposits(clientId, clientSecret, accessToken, retryAfter);
-
-            throw;
-        }
+        if (payerTaxNumber is not null)
+            context.Prompt.Details = null;
+        depixService.ApplyPromptDetails(context, deposit, address, amountInCents, p2PMode, depixSplitAddress, p2PCommissionPercent);
+        return true;
     }
+
+    private bool CanCollectIdentificationAtCheckout(InvoiceEntity invoice, JObject? formValues = null)
+    {
+        var action = httpContextAccessor.HttpContext?.GetEndpoint()?.Metadata.GetMetadata<ControllerActionDescriptor>();
+        if (action is null || action.ControllerTypeInfo.AsType() != typeof(UIPointOfSaleController) ||
+            action.ActionName != nameof(UIPointOfSaleController.ViewPointOfSale) ||
+            AppService.GetAppInternalTags(invoice).Length == 0 ||
+            invoice.Metadata?.AdditionalData is not { } metadata ||
+            !metadata.TryGetValue("receiptData", out var receiptData) || receiptData.Type != JTokenType.Object)
+        {
+            return false;
+        }
+
+        formValues ??= TryParseFormResponse(GetCurrentFormResponse());
+        metadata.TryGetValue(EndUserTaxNumberMetadataKey, out var taxNumber);
+        return !metadata.ContainsKey(P2PDepixAddressMetadataKey) && IsMissingPayerTaxNumber(taxNumber) &&
+               formValues?.Property(P2PDepixAddressMetadataKey) is null &&
+               IsMissingPayerTaxNumber(formValues?.GetValue(EndUserTaxNumberMetadataKey));
+    }
+
+    private static bool IsMissingPayerTaxNumber(JToken? token) =>
+        token is null || token.Type == JTokenType.Null ||
+        (token.Type == JTokenType.String && string.IsNullOrWhiteSpace(token.Value<string>()));
 
     private static bool TryGetP2PDestinationAddress(
         IDictionary<string, JToken>? metadata,
@@ -187,21 +263,10 @@ public class PixPaymentMethodHandler(
             : null;
     }
 
-    private static string ResolvePayerTaxNumber(
-        IDictionary<string, JToken>? metadata,
-        JObject? formValues)
-    {
-        var taxNumber = TryGetString(metadata, EndUserTaxNumberMetadataKey) ??
-                        TryGetString(formValues?.GetValue(EndUserTaxNumberMetadataKey));
-
-        if (string.IsNullOrWhiteSpace(taxNumber))
-        {
-            throw new PaymentMethodUnavailableException(
-                "Pix requires payer CPF/CNPJ in invoice metadata or POS form field endUserTaxNumber. Send it as a string.");
-        }
-
-        return taxNumber.Trim();
-    }
+    private static string ResolvePayerTaxNumber(IDictionary<string, JToken>? metadata, JObject? formValues) =>
+        TryGetString(metadata, EndUserTaxNumberMetadataKey) ??
+        TryGetString(formValues?.GetValue(EndUserTaxNumberMetadataKey)) ?? throw new PaymentMethodUnavailableException(
+            "Pix requires payer CPF/CNPJ in invoice metadata or POS form field endUserTaxNumber. Send it as a string.");
 
     private static JObject? TryParseFormResponse(string? formResponse)
     {
@@ -325,6 +390,12 @@ public class DePixPaymentData
 /// </summary>
 public class DePixPaymentMethodDetails
 {
+    [JsonProperty("checkoutState", NullValueHandling = NullValueHandling.Ignore)]
+    public PixCheckoutState? CheckoutState { get; set; }
+
+    [JsonProperty("definitiveRefusals", DefaultValueHandling = DefaultValueHandling.Ignore)]
+    public int DefinitiveRefusals { get; set; }
+
     /// <summary>
     /// The QR code ID
     /// </summary>
@@ -401,4 +472,12 @@ public class DePixPaymentMethodDetails
         /// </summary>
         public string? Message { get; set; }
     }
+}
+
+[JsonConverter(typeof(StringEnumConverter))]
+public enum PixCheckoutState
+{
+    PayerIdentificationRequired,
+    DepositPending,
+    PayerIdentificationAttemptsExhausted
 }

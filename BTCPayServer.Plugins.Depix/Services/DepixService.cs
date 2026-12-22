@@ -225,7 +225,8 @@ public class DepixService(
         string? splitFeeOverride = null,
         Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? sendDepositAsync = null)
     {
-        endUserTaxNumber = NormalizeEndUserTaxNumber(endUserTaxNumber);
+        endUserTaxNumber = NormalizeEndUserTaxNumber(endUserTaxNumber) ??
+            throw new PaymentMethodUnavailableException("Pix requires a valid payer CPF/CNPJ format.");
 
         var payload = new Dictionary<string, object>
         {
@@ -316,19 +317,27 @@ public class DepixService(
         }
     }
 
-    private static string NormalizeEndUserTaxNumber(string endUserTaxNumber)
+    internal static string? NormalizeEndUserTaxNumber(string endUserTaxNumber)
     {
-        var digits = new StringBuilder(endUserTaxNumber.Length);
-        foreach (var c in endUserTaxNumber)
+        Span<char> normalized = stackalloc char[14];
+        var length = 0;
+        foreach (var character in endUserTaxNumber)
         {
-            if (c >= '0' && c <= '9')
-                digits.Append(c);
+            if (character is '.' or '-' or '/' || char.IsWhiteSpace(character))
+                continue;
+            if (length == normalized.Length || !char.IsAsciiLetterOrDigit(character))
+                return null;
+
+            normalized[length++] = char.ToUpperInvariant(character);
         }
 
-        if (digits.Length == 0)
-            throw new PaymentMethodUnavailableException("Pix requires payer CPF/CNPJ.");
-
-        return digits.ToString();
+        var document = normalized[..length];
+        return length switch
+        {
+            11 when document.IndexOfAnyExceptInRange('0', '9') < 0 => new string(document),
+            14 when char.IsAsciiDigit(document[^2]) && char.IsAsciiDigit(document[^1]) => new string(document),
+            _ => null
+        };
     }
     
     /// <summary>
@@ -1121,7 +1130,6 @@ public class DepixService(
             CoinType          = chainName == ChainName.Mainnet ? new KeyPath("1776'") : new KeyPath("1'"),
             SupportRBF        = true,
             SupportLightning  = false,
-            SupportPayJoin    = false,
             VaultSupported    = false,
             ReadonlyWallet    = true
         }.SetDefaultElectrumMapping(chainName);

@@ -41,7 +41,8 @@ public sealed class EulenClient(IHttpClientFactory clientFactory, TimeProvider? 
     }
 
     internal Task<HttpResponseMessage> SendDepositAsync(
-        HttpClient client, string clientId, string clientSecret, HttpRequestMessage request, CancellationToken ct)
+        HttpClient client, string clientId, string clientSecret, HttpRequestMessage request, CancellationToken ct,
+        Action? onDepositDispatch)
     {
         var key = DepositCooldownKey(CredentialKey(clientId, clientSecret),
             ReadPartnerId(client.DefaultRequestHeaders.Authorization?.Parameter));
@@ -49,6 +50,7 @@ public sealed class EulenClient(IHttpClientFactory clientFactory, TimeProvider? 
         {
             CheckDepositCooldown(key);
             // Share admission with DeferDeposits and release the lock before awaiting HTTP.
+            onDepositDispatch?.Invoke();
             return client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
         }
     }

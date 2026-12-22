@@ -14,7 +14,7 @@ Accept **Pix** payments in your BTCPay Server store and receive funds in **DePix
 
 ## Requirements
 
-* BTCPay Server 2.4.7 or later
+* BTCPay Server 2.5.1 or later
 * An Eulen partner account with **client credentials** scoped to `deposit`. Request partner access at [depix.info](https://www.depix.info/#partners).
 
 ## Quick Start
@@ -25,7 +25,7 @@ Accept **Pix** payments in your BTCPay Server store and receive funds in **DePix
 3. Create or connect your **DePix wallet**.
 4. In your private Eulen Telegram channel, create credentials with `/addclientcredentials <label> deposit`. Enter the client ID and secret in **Wallets -> Pix -> Settings** or **Server Settings -> Pix**.
 5. For a new connection, register the webhook in the Eulen Telegram bot using the command shown after saving settings.
-6. Make sure invoices and POS forms provide payer CPF/CNPJ as `endUserTaxNumber`.
+6. For a regular POS, let checkout collect CPF/CNPJ when the customer selects Pix. For API-created and manually created invoices, provide it as `endUserTaxNumber` in invoice metadata.
 
 Full setup details are in [Configuration](docs/configuration.md).
 
@@ -39,9 +39,9 @@ Eulen requires every Pix deposit QR code to identify the payer. This plugin send
 }
 ```
 
-Formatted values such as `012.345.678-90` and `12.345.678/0001-95` are accepted. The plugin removes the mask and sends only digits to Eulen.
+Send CPF/CNPJ as a string to preserve leading zeros and letters in alphanumeric CNPJs. The plugin removes formatting from values such as `012.345.678-90` and `12.345.678/0001-95` before sending them to Eulen.
 
-Pix will be unavailable for an invoice if `endUserTaxNumber` is missing, blank, or sent as a JSON number.
+For a regular POS, customers who choose Pix can enter CPF/CNPJ before generating the QR code. To collect it only for Pix, remove the **DePix payer identification** form from the POS settings, or remove the `endUserTaxNumber` field from your custom POS form.
 
 See [Checkout Requirements](docs/checkout-requirements.md) for invoice, API, and POS behavior.
 
@@ -64,7 +64,7 @@ No, but it is recommended so you receive real-time payment updates.
 
 **Pix does not appear as a payment method. What should I check?**
 
-Make sure DePix is configured either at store level or server level. For each invoice, make sure payer CPF/CNPJ is available as a string in `endUserTaxNumber`.
+Make sure DePix is configured either at store level or server level. For API-created or manually created invoices, provide payer CPF/CNPJ as a string in `endUserTaxNumber`.
 
 ## Support
 

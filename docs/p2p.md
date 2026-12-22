@@ -27,10 +27,10 @@ Fields:
 * `depixAddress`: buyer's DePix address.
 * `endUserTaxNumber`: Pix payer CPF/CNPJ as a string.
 
-Do not send `endUserTaxNumber` as a JSON number because valid CPF/CNPJ values can start with `0`. Formatted values are accepted, but the plugin sends only digits to Eulen.
+Use a JSON string for `endUserTaxNumber` to preserve leading zeros and letters in alphanumeric CNPJs. The plugin removes formatting before sending the CPF/CNPJ to Eulen.
 
 ## Existing POS Apps
 
 P2P mode does not modify regular POS apps. The plugin-owned **DePix P2P** POS is separate so stores can keep normal product sales and DePix sales apart.
 
-Existing normal POS apps can keep using Pix only if their invoice metadata or form response includes `endUserTaxNumber`.
+Customers at a regular POS can enter payer identification when they select Pix. [Checkout Requirements](checkout-requirements.md#point-of-sale)
