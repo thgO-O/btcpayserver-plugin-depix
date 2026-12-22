@@ -30,6 +30,8 @@ public class DePixPlugin : BaseBTCPayServerPlugin
 
         plugins.AddSingleton<DepixService>();
         plugins.AddSingleton<EulenClient>();
+        plugins.AddSingleton<PixCheckoutService>();
+        plugins.AddHostedService(provider => provider.GetRequiredService<PixCheckoutService>());
         plugins.AddSingleton<ISecretProtector, SecretProtector>();
         plugins.AddHttpClient(EulenClient.HttpClientName, client =>
             client.BaseAddress = new Uri("https://depix.eulen.app/api/"))

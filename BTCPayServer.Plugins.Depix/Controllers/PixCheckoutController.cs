@@ -2,7 +2,6 @@
 using System;
 using System.Globalization;
 using System.Threading.Tasks;
-using BTCPayServer.Client.Models;
 using BTCPayServer.Data;
 using BTCPayServer.Events;
 using BTCPayServer.Logging;
@@ -16,7 +15,6 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Cors;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Newtonsoft.Json.Linq;
 using NicolasDorier.RateLimits;
@@ -30,6 +28,7 @@ public class PixCheckoutController(
     StoreRepository storeRepository,
     PaymentMethodHandlerDictionary handlers,
     EventAggregator events,
+    PixCheckoutService checkout,
     IRateLimitService rateLimits,
     ILogger<PixCheckoutController> logger) : Controller
 {
@@ -62,7 +61,7 @@ public class PixCheckoutController(
         if (!handlers.TryGetValue(paymentMethodId, out var paymentMethod) || paymentMethod is not PixPaymentMethodHandler handler)
             return NotFound();
 
-        var (prompt, claimed) = await UpdatePromptAsync(invoiceId, handler,
+        var (prompt, claimed) = await checkout.UpdatePromptAsync(invoiceId, handler,
             PixCheckoutState.PayerIdentificationRequired, current => new()
             {
                 CheckoutState = PixCheckoutState.DepositPending,
@@ -75,10 +74,12 @@ public class PixCheckoutController(
             if (!string.IsNullOrEmpty(prompt.Destination))
                 return NoContent();
 
-            return handler.ParsePaymentPromptDetails(prompt.Details) is DePixPaymentMethodDetails
-                { CheckoutState: PixCheckoutState.PayerIdentificationAttemptsExhausted }
-                ? AttemptsExhausted()
-                : Pending();
+            var state = (handler.ParsePaymentPromptDetails(prompt.Details) as DePixPaymentMethodDetails)?.CheckoutState;
+            if (state == PixCheckoutState.PayerIdentificationAttemptsExhausted)
+                return AttemptsExhausted();
+            if (state == PixCheckoutState.DepositPending && await checkout.TryRecoverAsync(invoiceId))
+                return NoContent();
+            return Pending();
         }
 
         var depositMayExist = false;
@@ -136,27 +137,19 @@ public class PixCheckoutController(
         }
 
         var details = (DePixPaymentMethodDetails)handler.ParsePaymentPromptDetails(prompt.Details);
-        var (_, saved) = await UpdatePromptAsync(invoiceId, handler, PixCheckoutState.DepositPending, _ => details, prompt.Destination);
-        if (saved is null)
-            return Pending();
-
-        events.Publish(new InvoiceNewPaymentDetailsEvent(invoiceId, details, paymentMethodId));
-        return NoContent();
+        return await checkout.ConfirmAsync(invoiceId, prompt.Destination!, details) ? NoContent() : Pending();
     }
 
     private async Task<bool> CanDispatchDepositAsync(string invoiceId, PixPaymentMethodHandler handler, decimal amountDue)
     {
         var invoice = await invoiceRepository.GetInvoice(invoiceId);
-        if (invoice is null || !IsOpenForPayment(invoice) ||
+        if (invoice is null || !PixCheckoutService.IsOpenForPayment(invoice) ||
             invoice.GetPaymentPrompt(handler.PaymentMethodId) is not { Activated: true, Details: not null } prompt)
             return false;
 
         var details = handler.ParsePaymentPromptDetails(prompt.Details) as DePixPaymentMethodDetails;
         return details?.CheckoutState == PixCheckoutState.DepositPending && prompt.Calculate().Due == amountDue;
     }
-
-    private static bool IsOpenForPayment(InvoiceEntity invoice) =>
-        !invoice.Archived && invoice.Status == InvoiceStatus.New && !invoice.IsExpired();
 
     private ConflictObjectResult Pending() => Conflict(new
     {
@@ -170,7 +163,7 @@ public class PixCheckoutController(
 
     private async Task<bool> ReleaseClaimAsync(string invoiceId, PixPaymentMethodHandler handler, bool countRefusal = false)
     {
-        var (_, updated) = await UpdatePromptAsync(invoiceId, handler, PixCheckoutState.DepositPending, current =>
+        var (_, updated) = await checkout.UpdatePromptAsync(invoiceId, handler, PixCheckoutState.DepositPending, current =>
         {
             var refusals = current.DefinitiveRefusals + (countRefusal ? 1 : 0);
             return new()
@@ -185,46 +178,5 @@ public class PixCheckoutController(
             events.Publish(new InvoiceNewPaymentDetailsEvent(invoiceId, updated, handler.PaymentMethodId));
 
         return updated?.CheckoutState == PixCheckoutState.PayerIdentificationAttemptsExhausted;
-    }
-
-    private async Task<(PaymentPrompt? Prompt, DePixPaymentMethodDetails? Updated)> UpdatePromptAsync(
-        string invoiceId, PixPaymentMethodHandler handler, PixCheckoutState expectedState,
-        Func<DePixPaymentMethodDetails, DePixPaymentMethodDetails> updateDetails, string? destination = null)
-    {
-        while (true)
-        {
-            await using var db = invoiceRepository.DbContextFactory.CreateContext();
-            var row = await db.Invoices.Include(i => i.Payments).SingleOrDefaultAsync(i => i.Id == invoiceId);
-            if (row is null)
-                return (null, null);
-
-            var invoice = row.GetBlob();
-            var prompt = invoice.GetPaymentPrompt(handler.PaymentMethodId);
-            if (prompt is not { Activated: true, Details: not null } || (expectedState == PixCheckoutState.PayerIdentificationRequired &&
-                (!IsOpenForPayment(invoice) || prompt.Calculate().Due <= 0)))
-                return (null, null);
-
-            var current = handler.ParsePaymentPromptDetails(prompt.Details) as DePixPaymentMethodDetails;
-            if (current?.CheckoutState != expectedState)
-                return (prompt, null);
-
-            var details = updateDetails(current);
-            prompt.Destination = destination;
-            prompt.Details = JToken.FromObject(details, handler.Serializer);
-            invoice.SetPaymentPrompt(handler.PaymentMethodId, prompt);
-            row.SetBlob(invoice);
-            if (destination is not null)
-                InvoiceRepository.AddToTextSearch(db, row, destination);
-
-            try
-            {
-                await db.SaveChangesAsync();
-                return (prompt, details);
-            }
-            catch (DbUpdateConcurrencyException)
-            {
-                // Re-read the invoice after another writer changed its row version before making the transition.
-            }
-        }
     }
 }

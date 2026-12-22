@@ -52,6 +52,8 @@ The Pix checkout accepts up to three definitive Eulen refusals per invoice, whic
 
 When a buyer submits CPF/CNPJ in checkout, the plugin checks that the invoice is still payable and the amount is unchanged before sending each deposit request. If Eulen rejects the access token, the checkout renews it and retries once within the same attempt, subject to the same check.
 
+For Pix generated after payer identification in checkout, the plugin keeps confirmed payment instructions in a protected recovery record under the BTCPay data directory until the invoice update succeeds. If saving the QR fails, the background service retries that update, including after a restart, using the original confirmed deposit. The recovery record contains the payment instructions and omits the payer document and API credentials.
+
 If an existing Pix QR code has a different amount from the remaining balance, checkout hides that code and directs the buyer to another payment method or to the store. The original deposit stays recorded for reconciliation.
 
 Route public checkout traffic through a trusted reverse proxy that determines the client IP and forwards it to BTCPay. Restrict access to the BTCPay listener to that proxy so the additional per-IP limit uses a trusted address. [BTCPay deployment guide](https://docs.btcpayserver.org/Deployment/ManualDeployment/)
