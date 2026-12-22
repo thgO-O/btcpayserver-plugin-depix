@@ -21,16 +21,19 @@ public sealed class EulenDepositException : PaymentMethodUnavailableException
 
     public HttpStatusCode? StatusCode { get; }
     public TimeSpan? RetryAfter { get; }
+    public bool OutcomeUnconfirmed { get; }
 
-    private EulenDepositException(string message, HttpStatusCode? statusCode, TimeSpan? retryAfter = null)
+    private EulenDepositException(string message, HttpStatusCode? statusCode, TimeSpan? retryAfter = null,
+        bool outcomeUnconfirmed = false)
         : base(message)
     {
         StatusCode = statusCode;
         RetryAfter = retryAfter;
+        OutcomeUnconfirmed = outcomeUnconfirmed;
     }
 
     internal static EulenDepositException Uncertain(HttpResponseMessage? response = null) =>
-        new(Describe(UncertainMessage, response), response?.StatusCode);
+        new(Describe(UncertainMessage, response), response?.StatusCode, outcomeUnconfirmed: true);
 
     internal static EulenDepositException? FromHeaders(HttpResponseMessage response)
     {
