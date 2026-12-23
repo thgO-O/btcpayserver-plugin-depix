@@ -5,6 +5,7 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
 using BTCPayServer.Payments;
+using BTCPayServer.Plugins.Depix.Errors;
 using BTCPayServer.Plugins.Depix.Services;
 using Xunit;
 
@@ -406,13 +407,15 @@ public class EulenClientTests
 
         Assert.Equal("first-access", await GetTokenAsync(eulen));
         eulen.DeferDeposits(ClientId, ClientSecret, "first-access", TimeSpan.FromSeconds(30));
+        clock.Advance(TimeSpan.FromSeconds(5.25));
         eulen.DeferDeposits(ClientId, ClientSecret, "first-access", TimeSpan.FromSeconds(10));
-        var error = await Assert.ThrowsAsync<PaymentMethodUnavailableException>(() => GetTokenAsync(eulen));
-        Assert.Contains("30 seconds", error.Message);
+        var error = await Assert.ThrowsAsync<EulenDepositException>(() => GetTokenAsync(eulen));
+        AssertDepositCooldown(error, TimeSpan.FromSeconds(24.75), 25);
+        Assert.Single(server.Requests);
         using var otherStore = await eulen.CreateDepositClientAsync("other-store", ClientSecret, default);
         Assert.Equal("store-access", otherStore.DefaultRequestHeaders.Authorization?.Parameter);
 
-        clock.Advance(TimeSpan.FromSeconds(30));
+        clock.Advance(TimeSpan.FromSeconds(24.75));
         Assert.Equal("first-access", await GetTokenAsync(eulen));
         Assert.Equal(2, server.Requests.Count);
     }
@@ -432,15 +435,23 @@ public class EulenClientTests
 
         Assert.Equal(firstToken, await GetTokenAsync(eulen));
         eulen.DeferDeposits(ClientId, ClientSecret, firstToken, TimeSpan.FromSeconds(30));
-        var samePartner = await Assert.ThrowsAsync<PaymentMethodUnavailableException>(async () =>
+        var samePartner = await Assert.ThrowsAsync<EulenDepositException>(async () =>
         {
             using var unexpected = await eulen.CreateDepositClientAsync("second-client", "second-secret", default);
         });
-        Assert.Contains("30 seconds", samePartner.Message);
+        AssertDepositCooldown(samePartner, TimeSpan.FromSeconds(30), 30);
+        Assert.Equal(2, server.Requests.Count);
+
+        clock.Advance(TimeSpan.FromSeconds(7));
+        var knownPartner = await Assert.ThrowsAsync<EulenDepositException>(() =>
+            eulen.PrepareDepositAsync("second-client", "second-secret", default));
+        AssertDepositCooldown(knownPartner, TimeSpan.FromSeconds(23), 23);
+        Assert.Equal(2, server.Requests.Count);
+
         using var independent = await eulen.CreateDepositClientAsync("independent-client", "independent-secret", default);
         Assert.Equal(independentToken, independent.DefaultRequestHeaders.Authorization?.Parameter);
 
-        clock.Advance(TimeSpan.FromSeconds(30));
+        clock.Advance(TimeSpan.FromSeconds(23));
         using var second = await eulen.CreateDepositClientAsync("second-client", "second-secret", default);
         Assert.Equal(secondToken, second.DefaultRequestHeaders.Authorization?.Parameter);
         Assert.Equal(3, server.Requests.Count);
@@ -524,6 +535,15 @@ public class EulenClientTests
         using var client = await eulen.CreateDepositClientAsync(ClientId, ClientSecret, ct);
         Assert.Equal("Bearer", client.DefaultRequestHeaders.Authorization?.Scheme);
         return client.DefaultRequestHeaders.Authorization?.Parameter;
+    }
+
+    private static void AssertDepositCooldown(EulenDepositException error, TimeSpan remaining, int roundedSeconds)
+    {
+        Assert.Null(error.StatusCode);
+        Assert.Equal(remaining, error.RetryAfter);
+        Assert.False(error.OutcomeUnconfirmed);
+        Assert.Equal("O Pix está temporariamente indisponível. Aguarde um pouco e tente novamente.", error.Message);
+        Assert.Equal($"A local Eulen Pix deposit cooldown is active. Retry in {roundedSeconds} seconds.", error.DiagnosticMessage);
     }
 
     private static string PartnerToken(string partnerId, string tokenId) =>

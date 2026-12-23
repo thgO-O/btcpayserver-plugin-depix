@@ -14,6 +14,8 @@ public sealed class EulenDepositException : PaymentMethodUnavailableException
 {
     private const string UncertainMessage =
         "Eulen did not confirm QR creation. The deposit may already exist. Check its status before trying again.";
+    internal const string DepositFailedMessage = "Não foi possível gerar o Pix. Tente novamente ou escolha outro meio de pagamento.";
+    internal const string DepositPendingMessage = "O QR Pix está sendo gerado ou ainda aguarda confirmação. Se o QR não aparecer, use outro meio de pagamento.";
 
     private static readonly Regex ComplianceReference = new(
         @"\breference number:\s*([a-f0-9]{8})(?![a-z0-9])",
@@ -22,18 +24,34 @@ public sealed class EulenDepositException : PaymentMethodUnavailableException
     public HttpStatusCode? StatusCode { get; }
     public TimeSpan? RetryAfter { get; }
     public bool OutcomeUnconfirmed { get; }
+    public string DiagnosticMessage { get; }
 
-    private EulenDepositException(string message, HttpStatusCode? statusCode, TimeSpan? retryAfter = null,
+    private EulenDepositException(string diagnosticMessage, HttpStatusCode? statusCode, TimeSpan? retryAfter = null,
         bool outcomeUnconfirmed = false)
-        : base(message)
+        : base(DescribeForBuyer(retryAfter, outcomeUnconfirmed))
     {
         StatusCode = statusCode;
         RetryAfter = retryAfter;
         OutcomeUnconfirmed = outcomeUnconfirmed;
+        DiagnosticMessage = diagnosticMessage;
+    }
+
+    // BTCPay can include payment method exception messages in public invoice creation errors.
+    private static string DescribeForBuyer(TimeSpan? retryAfter, bool outcomeUnconfirmed)
+    {
+        if (outcomeUnconfirmed)
+            return DepositPendingMessage;
+        if (retryAfter is not null)
+            return "O Pix está temporariamente indisponível. Aguarde um pouco e tente novamente.";
+        return DepositFailedMessage;
     }
 
     internal static EulenDepositException Uncertain(HttpResponseMessage? response = null) =>
         new(Describe(UncertainMessage, response), response?.StatusCode, outcomeUnconfirmed: true);
+
+    internal static EulenDepositException LocalCooldown(TimeSpan remaining) =>
+        new($"A local Eulen Pix deposit cooldown is active. Retry in {Math.Ceiling(remaining.TotalSeconds)} seconds.",
+            statusCode: null, retryAfter: remaining);
 
     internal static EulenDepositException? FromHeaders(HttpResponseMessage response)
     {

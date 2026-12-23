@@ -18,6 +18,7 @@ using BTCPayServer.Events;
 using BTCPayServer.Logging;
 using BTCPayServer.Payments;
 using BTCPayServer.Plugins.Depix.Data.Models;
+using BTCPayServer.Plugins.Depix.Errors;
 using BTCPayServer.Plugins.Depix.PaymentHandlers;
 using BTCPayServer.Plugins.Depix.Services;
 using BTCPayServer.Plugins.PointOfSale;
@@ -31,6 +32,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Http;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -621,7 +623,7 @@ public sealed partial class DepixWebhookServiceTests : IAsyncLifetime
         }
 
         Assert.Equal(422, (await submitted).Status);
-        await Assertions.Expect(payer.GetByRole(AriaRole.Alert)).ToContainTextAsync("Eulen blocked the payer");
+        await Assertions.Expect(payer.GetByRole(AriaRole.Alert)).ToContainTextAsync(PixRefusalMessage);
         await Assertions.Expect(payerTaxNumber).ToBeEnabledAsync();
         var observerTaxNumber = observer.Locator("#PixPayerTaxNumber");
         await Assertions.Expect(observerTaxNumber).ToBeEnabledAsync();
@@ -797,7 +799,14 @@ public sealed partial class DepixWebhookServiceTests : IAsyncLifetime
     public async Task ConfigurePromptRechecksPartnerCooldownBeforeSendingDeposit(bool duringClientCreation)
     {
         var wallet = new LiquidWalletStub();
-        await StartServerAsync(wallet);
+        var clock = new CooldownTestClock();
+        var logs = new CheckoutErrorLogger<PixPaymentMethodHandler>();
+        await StartServerAsync(wallet, services =>
+        {
+            services.Replace(ServiceDescriptor.Singleton<EulenClient>(provider =>
+                new EulenClient(provider.GetRequiredService<IHttpClientFactory>(), clock)));
+            services.AddSingleton<ILogger<PixPaymentMethodHandler>>(logs);
+        });
         var eulen = StubEulen();
         var store = await CreatePixStoreAsync(p2pMode: false);
         var auth = _server.PayTester.GetService<EulenClient>();
@@ -828,10 +837,20 @@ public sealed partial class DepixWebhookServiceTests : IAsyncLifetime
             handler, CreateInvoiceForPromptTest(store.Id), new InvoiceLogs(), _server.PayTester.InvoiceRepository);
         await context.BeforeFetchingRates();
 
-        var error = await Assert.ThrowsAsync<PaymentMethodUnavailableException>(() => handler.ConfigurePrompt(context));
+        var error = await Assert.ThrowsAsync<EulenDepositException>(() => handler.ConfigurePrompt(context));
 
-        Assert.Contains("Eulen deposits are temporarily unavailable. Retry in", error.Message);
+        Assert.Equal(PixCooldownMessage, error.Message);
+        Assert.Null(error.StatusCode);
+        Assert.False(error.OutcomeUnconfirmed);
+        Assert.Equal(TimeSpan.FromMinutes(1), error.RetryAfter);
+        const string diagnostic = "A local Eulen Pix deposit cooldown is active. Retry in 60 seconds.";
+        Assert.Equal(diagnostic, error.DiagnosticMessage);
+        var serverLog = Assert.Single(logs.Messages, message => message.Contains(context.InvoiceEntity.Id, StringComparison.Ordinal) &&
+            message.Contains(diagnostic, StringComparison.Ordinal));
+        AssertPrivateProviderDiagnostics(error.Message, serverLog, diagnostic);
         Assert.Empty(eulen.Deposits);
+        Assert.Single(eulen.Logins);
+        Assert.Empty(eulen.Refreshes);
     }
 
     private async Task<string> ConfigureLiquidWalletAsync(StoreData store, LiquidWalletStub wallet)

@@ -15,6 +15,7 @@ using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
 using BTCPayServer.Payments;
+using BTCPayServer.Plugins.Depix.Errors;
 using Microsoft.Extensions.Caching.Memory;
 
 namespace BTCPayServer.Plugins.Depix.Services;
@@ -179,7 +180,7 @@ public sealed class EulenClient(IHttpClientFactory clientFactory, TimeProvider? 
 
         var remaining = deadline - _timeProvider.GetUtcNow();
         if (remaining > TimeSpan.Zero)
-            throw new PaymentMethodUnavailableException($"Eulen deposits are temporarily unavailable. Retry in {Math.Ceiling(remaining.TotalSeconds)} seconds.");
+            throw EulenDepositException.LocalCooldown(remaining);
     }
 
     private async Task<AccessToken> GetAccessTokenAsync(
