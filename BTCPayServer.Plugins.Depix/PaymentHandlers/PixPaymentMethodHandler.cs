@@ -16,6 +16,7 @@ using BTCPayServer.Services.Apps;
 using BTCPayServer.Services.Invoices;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc.Controllers;
+using Microsoft.Extensions.Logging;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Converters;
 using Newtonsoft.Json.Linq;
@@ -31,7 +32,8 @@ public class PixPaymentMethodHandler(
     DepixService depixService,
     IHttpContextAccessor httpContextAccessor,
     ISecretProtector secretProtector,
-    EulenClient eulenClient)
+    EulenClient eulenClient,
+    ILogger<PixPaymentMethodHandler> logger)
     : IPaymentMethodHandler, IHasNetwork
 {
     private const string P2PDepixAddressMetadataKey = "depixAddress";
@@ -75,7 +77,20 @@ public class PixPaymentMethodHandler(
     /// </summary>
     /// <param name="context">The payment method context</param>
     /// <exception cref="PaymentMethodUnavailableException">Thrown if configuration is missing or invalid</exception>
-    public Task ConfigurePrompt(PaymentMethodContext context) => ConfigurePromptAsync(context, null);
+    public async Task ConfigurePrompt(PaymentMethodContext context)
+    {
+        try
+        {
+            await ConfigurePromptAsync(context, null);
+        }
+        catch (EulenDepositException ex)
+        {
+            // The host may return invoice creation logs to the buyer; keep diagnostics in the server log.
+            logger.LogWarning("Eulen could not complete a Pix deposit for invoice {InvoiceId}. {Reason}",
+                context.InvoiceEntity.Id, ex.DiagnosticMessage);
+            throw;
+        }
+    }
 
     internal Task<bool> TryConfigureIdentifiedPromptAsync(
         PaymentMethodContext context, string payerTaxNumber, Func<decimal, Task<bool>> canDispatchDeposit,

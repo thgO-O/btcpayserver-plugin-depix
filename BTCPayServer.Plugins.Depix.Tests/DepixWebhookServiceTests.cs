@@ -621,7 +621,7 @@ public sealed partial class DepixWebhookServiceTests : IAsyncLifetime
         }
 
         Assert.Equal(422, (await submitted).Status);
-        await Assertions.Expect(payer.GetByRole(AriaRole.Alert)).ToContainTextAsync("Eulen blocked the payer");
+        await Assertions.Expect(payer.GetByRole(AriaRole.Alert)).ToContainTextAsync(PixRefusalMessage);
         await Assertions.Expect(payerTaxNumber).ToBeEnabledAsync();
         var observerTaxNumber = observer.Locator("#PixPayerTaxNumber");
         await Assertions.Expect(observerTaxNumber).ToBeEnabledAsync();

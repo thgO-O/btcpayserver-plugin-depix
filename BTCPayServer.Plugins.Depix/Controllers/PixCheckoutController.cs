@@ -100,11 +100,13 @@ public class PixCheckoutController(
         catch (EulenDepositException ex) when (ex.OutcomeUnconfirmed)
         {
             // The provider may already have created a deposit. Keep the claim until this invoice expires.
-            logger.LogWarning("Eulen did not confirm a Pix deposit for invoice {InvoiceId}. {Reason}", invoiceId, ex.Message);
+            logger.LogWarning("Eulen did not confirm a Pix deposit for invoice {InvoiceId}. {Reason}", invoiceId, ex.DiagnosticMessage);
             return Pending();
         }
         catch (EulenDepositException ex)
         {
+            // The exception contains sanitized provider diagnostics for operator logs.
+            logger.LogWarning("Eulen refused a Pix deposit for invoice {InvoiceId}. {Reason}", invoiceId, ex.DiagnosticMessage);
             if (await ReleaseClaimAsync(invoiceId, handler, countRefusal: ex.RetryAfter is null))
                 return AttemptsExhausted();
 
@@ -121,7 +123,7 @@ public class PixCheckoutController(
             logger.LogWarning("Pix preparation failed for invoice {InvoiceId}. {ErrorType}", invoiceId, ex.GetType().Name);
             await ReleaseClaimAsync(invoiceId, handler);
             return StatusCode(StatusCodes.Status503ServiceUnavailable,
-                new { message = "Não foi possível gerar o Pix. Tente novamente ou escolha outro meio de pagamento." });
+                new { message = EulenDepositException.DepositFailedMessage });
         }
         catch (Exception ex)
         {
@@ -153,7 +155,7 @@ public class PixCheckoutController(
 
     private ConflictObjectResult Pending() => Conflict(new
     {
-        message = "O QR Pix está sendo gerado ou ainda aguarda confirmação. Se o QR não aparecer, use outro meio de pagamento."
+        message = EulenDepositException.DepositPendingMessage
     });
 
     private ObjectResult AttemptsExhausted() => StatusCode(StatusCodes.Status429TooManyRequests, new

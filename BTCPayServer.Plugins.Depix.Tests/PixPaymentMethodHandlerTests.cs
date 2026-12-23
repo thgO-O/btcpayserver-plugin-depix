@@ -339,7 +339,8 @@ public class PixPaymentMethodHandlerTests
         var error = await Assert.ThrowsAsync<EulenDepositException>(() => RequestTestDepositAsync(capture));
 
         Assert.Equal(HttpStatusCode.OK, error.StatusCode);
-        Assert.Contains("deposit may already exist", error.Message);
+        Assert.Contains("deposit may already exist", error.DiagnosticMessage);
+        Assert.Equal("O QR Pix está sendo gerado ou ainda aguarda confirmação. Se o QR não aparecer, use outro meio de pagamento.", error.Message);
         Assert.Equal(1, capture.RequestCount);
     }
 
@@ -362,12 +363,13 @@ public class PixPaymentMethodHandlerTests
         var error = await Assert.ThrowsAsync<EulenDepositException>(() => RequestTestDepositAsync(capture));
 
         Assert.Equal((HttpStatusCode)422, error.StatusCode);
-        Assert.Contains("COMPLIANCE_BLOCKED", error.Message);
-        Assert.Contains("a1b2c3d4", error.Message);
-        Assert.Contains(requestId, error.Message);
-        Assert.Contains(nonce, error.Message);
-        Assert.DoesNotContain(TestEndUserTaxNumber, error.Message);
-        Assert.DoesNotContain("rejected", error.Message);
+        Assert.Contains("COMPLIANCE_BLOCKED", error.DiagnosticMessage);
+        Assert.Contains("a1b2c3d4", error.DiagnosticMessage);
+        Assert.Contains(requestId, error.DiagnosticMessage);
+        Assert.Contains(nonce, error.DiagnosticMessage);
+        Assert.DoesNotContain(TestEndUserTaxNumber, error.DiagnosticMessage);
+        Assert.DoesNotContain("rejected", error.DiagnosticMessage);
+        Assert.Equal("Não foi possível gerar o Pix. Tente novamente ou escolha outro meio de pagamento.", error.Message);
         Assert.Null(error.RetryAfter);
         Assert.Equal(1, capture.RequestCount);
     }
@@ -381,9 +383,10 @@ public class PixPaymentMethodHandlerTests
 
         var error = await Assert.ThrowsAsync<EulenDepositException>(() => RequestTestDepositAsync(capture));
 
-        Assert.Contains("END_USER_DEPOSIT_PER_TX_LIMIT_REACHED", error.Message);
-        Assert.Contains("600000 BRL cents", error.Message);
-        Assert.DoesNotContain("may already exist", error.Message);
+        Assert.Contains("END_USER_DEPOSIT_PER_TX_LIMIT_REACHED", error.DiagnosticMessage);
+        Assert.Contains("600000 BRL cents", error.DiagnosticMessage);
+        Assert.DoesNotContain("may already exist", error.DiagnosticMessage);
+        Assert.Equal("Não foi possível gerar o Pix. Tente novamente ou escolha outro meio de pagamento.", error.Message);
         Assert.Equal(1, capture.RequestCount);
     }
 
@@ -405,8 +408,10 @@ public class PixPaymentMethodHandlerTests
         var error = await Assert.ThrowsAsync<EulenDepositException>(() => RequestTestDepositAsync(capture));
 
         Assert.Equal(status, error.StatusCode);
-        Assert.Contains(expectedMessage, error.Message);
-        Assert.DoesNotContain(TestEndUserTaxNumber, error.Message);
+        Assert.Contains(expectedMessage, error.DiagnosticMessage);
+        Assert.DoesNotContain(TestEndUserTaxNumber, error.DiagnosticMessage);
+        Assert.DoesNotContain("HTTP", error.Message);
+        Assert.DoesNotContain(expectedMessage, error.Message);
         Assert.Equal(1, capture.RequestCount);
     }
 
@@ -433,8 +438,11 @@ public class PixPaymentMethodHandlerTests
 
         Assert.Equal(status, error.StatusCode);
         Assert.Equal(expectedDelaySeconds is { } delay ? TimeSpan.FromSeconds(delay) : (TimeSpan?)null, error.RetryAfter);
-        Assert.Contains(expectedMessage, error.Message);
-        Assert.Contains(requestId, error.Message);
+        Assert.Contains(expectedMessage, error.DiagnosticMessage);
+        Assert.Contains(requestId, error.DiagnosticMessage);
+        Assert.Equal(expectedDelaySeconds is not null
+            ? "O Pix está temporariamente indisponível. Aguarde um pouco e tente novamente."
+            : "O QR Pix está sendo gerado ou ainda aguarda confirmação. Se o QR não aparecer, use outro meio de pagamento.", error.Message);
         Assert.Equal(1, capture.RequestCount);
     }
 
@@ -448,7 +456,8 @@ public class PixPaymentMethodHandlerTests
             RequestTestDepositAsync(capture, TimeSpan.FromSeconds(1)).WaitAsync(TimeSpan.FromSeconds(10)));
 
         Assert.Equal(HttpStatusCode.OK, error.StatusCode);
-        Assert.Contains("deposit may already exist", error.Message);
+        Assert.Contains("deposit may already exist", error.DiagnosticMessage);
+        Assert.Equal("O QR Pix está sendo gerado ou ainda aguarda confirmação. Se o QR não aparecer, use outro meio de pagamento.", error.Message);
         Assert.Equal(1, capture.RequestCount);
     }
 
