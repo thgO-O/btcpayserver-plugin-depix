@@ -49,6 +49,10 @@ public sealed class EulenDepositException : PaymentMethodUnavailableException
     internal static EulenDepositException Uncertain(HttpResponseMessage? response = null) =>
         new(Describe(UncertainMessage, response), response?.StatusCode, outcomeUnconfirmed: true);
 
+    internal static EulenDepositException LocalCooldown(TimeSpan remaining) =>
+        new($"A local Eulen Pix deposit cooldown is active. Retry in {Math.Ceiling(remaining.TotalSeconds)} seconds.",
+            statusCode: null, retryAfter: remaining);
+
     internal static EulenDepositException? FromHeaders(HttpResponseMessage response)
     {
         var status = response.StatusCode;

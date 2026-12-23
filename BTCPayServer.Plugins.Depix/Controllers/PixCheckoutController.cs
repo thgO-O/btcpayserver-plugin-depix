@@ -106,7 +106,7 @@ public class PixCheckoutController(
         catch (EulenDepositException ex)
         {
             // The exception contains sanitized provider diagnostics for operator logs.
-            logger.LogWarning("Eulen refused a Pix deposit for invoice {InvoiceId}. {Reason}", invoiceId, ex.DiagnosticMessage);
+            logger.LogWarning("Pix deposit unavailable for invoice {InvoiceId}. {Reason}", invoiceId, ex.DiagnosticMessage);
             if (await ReleaseClaimAsync(invoiceId, handler, countRefusal: ex.RetryAfter is null))
                 return AttemptsExhausted();
 

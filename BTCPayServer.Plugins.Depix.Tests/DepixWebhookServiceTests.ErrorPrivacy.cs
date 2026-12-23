@@ -7,6 +7,7 @@ using BTCPayServer.Data;
 using BTCPayServer.Forms;
 using BTCPayServer.Plugins.Depix.Controllers;
 using BTCPayServer.Plugins.Depix.PaymentHandlers;
+using BTCPayServer.Plugins.Depix.Services;
 using BTCPayServer.Services.Stores;
 using BTCPayServer.Tests;
 using Microsoft.Extensions.DependencyInjection;
@@ -19,6 +20,7 @@ namespace BTCPayServer.Plugins.Depix.Tests;
 public sealed partial class DepixWebhookServiceTests
 {
     private const string PixRefusalMessage = "Não foi possível gerar o Pix. Tente novamente ou escolha outro meio de pagamento.";
+    private const string PixCooldownMessage = "O Pix está temporariamente indisponível. Aguarde um pouco e tente novamente.";
     private const string PrivateProviderData = "fixture-private-provider-body";
 
     [Fact(Timeout = TestUtils.TestTimeout)]
@@ -96,7 +98,7 @@ public sealed partial class DepixWebhookServiceTests
             ["Eulen did not confirm QR creation."]);
 
         await VerifyErrorAsync(HttpStatusCode.TooManyRequests, new { errorMessage = PrivateProviderData },
-            HttpStatusCode.TooManyRequests, "O Pix está temporariamente indisponível. Aguarde um pouco e tente novamente.",
+            HttpStatusCode.TooManyRequests, PixCooldownMessage,
             ["Eulen's Pix request limit was reached.", "Try again in 17 seconds."], TimeSpan.FromSeconds(17));
     }
 
@@ -130,24 +132,29 @@ public sealed partial class DepixWebhookServiceTests
         await _server.PayTester.GetService<FormDataService>().AddOrUpdateForm(form);
         var appId = await CreatePointOfSaleAsync(store.Id, formId: form.Id);
 
+        async Task<string> SubmitOrderAsync()
+        {
+            using var order = new HttpRequestMessage(HttpMethod.Post, $"/apps/{appId}/pos/light")
+            {
+                Content = new FormUrlEncodedContent(new Dictionary<string, string>
+                {
+                    ["amount"] = "12.34",
+                    ["formResponse"] = new JObject { ["endUserTaxNumber"] = FixtureTaxNumber }.ToString()
+                })
+            };
+            order.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+            using var response = await _server.PayTester.HttpClient.SendAsync(order, cancellationToken);
+            response.EnsureSuccessStatusCode();
+            return await response.Content.ReadAsStringAsync(cancellationToken);
+        }
+
         using var providerResponse = new HttpResponseMessage((HttpStatusCode)520)
         {
             Content = JsonContent.Create(new { response = new { messageCode = "INVALID_PARAMETER", errorMessage = PrivateProviderData } })
         };
         var (requestId, nonce) = AddProviderTraceHeaders(providerResponse);
         eulen.NextDepositResponse = providerResponse;
-        using var order = new HttpRequestMessage(HttpMethod.Post, $"/apps/{appId}/pos/light")
-        {
-            Content = new FormUrlEncodedContent(new Dictionary<string, string>
-            {
-                ["amount"] = "12.34",
-                ["formResponse"] = new JObject { ["endUserTaxNumber"] = FixtureTaxNumber }.ToString()
-            })
-        };
-        order.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
-        using var response = await _server.PayTester.HttpClient.SendAsync(order, cancellationToken);
-        response.EnsureSuccessStatusCode();
-        var publicBody = await response.Content.ReadAsStringAsync(cancellationToken);
+        var publicBody = await SubmitOrderAsync();
         var error = Assert.Single(JObject.Parse(publicBody).Properties());
         Assert.Equal("error", error.Name);
         Assert.Contains(PixRefusalMessage, error.Value.Value<string>());
@@ -156,6 +163,19 @@ public sealed partial class DepixWebhookServiceTests
         var serverLog = Assert.Single(logs.Messages, message => message.Contains(requestId, StringComparison.Ordinal));
         AssertPrivateProviderDiagnostics(publicBody, serverLog,
             requestId, nonce, "HTTP 520", "INVALID_PARAMETER", "Eulen rejected a Pix deposit parameter.");
+
+        var auth = _server.PayTester.GetService<EulenClient>();
+        auth.DeferDeposits(FixtureClientId, FixtureClientSecret, EulenStub.AccessToken, TimeSpan.FromMinutes(1));
+        var deferredBody = await SubmitOrderAsync();
+        var deferredError = Assert.Single(JObject.Parse(deferredBody).Properties());
+        Assert.Equal("error", deferredError.Name);
+        Assert.Contains(PixCooldownMessage, deferredError.Value.Value<string>());
+        const string cooldownDiagnostic = "A local Eulen Pix deposit cooldown is active.";
+        var cooldownLog = Assert.Single(logs.Messages, message => message.Contains(cooldownDiagnostic, StringComparison.Ordinal));
+        AssertPrivateProviderDiagnostics(deferredBody, cooldownLog, cooldownDiagnostic);
+        Assert.Single(eulen.Deposits);
+        Assert.Single(eulen.Logins);
+        Assert.Empty(eulen.Refreshes);
     }
 
     private static (string RequestId, string Nonce) AddProviderTraceHeaders(HttpResponseMessage response)

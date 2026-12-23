@@ -205,7 +205,8 @@ public class PixPaymentMethodHandler(
                     }
                 }
 
-                if (ex.RetryAfter is { } retryAfter)
+                // A local cooldown already has a deadline. Only a new provider response may defer deposits again.
+                if (ex.StatusCode is not null && ex.RetryAfter is { } retryAfter)
                     eulenClient.DeferDeposits(clientId, clientSecret, accessToken, retryAfter);
 
                 throw;
